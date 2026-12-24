@@ -1,14 +1,14 @@
 import http from 'node:http';
 import https from 'node:https';
 import type { Socket } from 'node:net';
-import { validateEndpointUrl } from '../../core/endpoint-url.js';
-import { checkHost, type HostResolver } from '../../core/host-check.js';
-import { type Cidr, isIpLiteral } from '../../core/ip-policy.js';
+import { validateEndpointUrl } from '../../../../core/endpoint-url.js';
+import { checkHost, type HostResolver } from '../../../../core/host-check.js';
+import { type Cidr, isIpLiteral } from '../../../../core/ip-policy.js';
 import type {
   SendOutcome,
   SendRequest,
   WebhookSender,
-} from '../../features/delivery/ports/webhook-sender.port.js';
+} from '../../ports/webhook-sender.port.js';
 
 /** Thời hạn mở kết nối TCP (spec 07, bảng HTTP client). */
 const CONNECT_TIMEOUT_MS = 3000;

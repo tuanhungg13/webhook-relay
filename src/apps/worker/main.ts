@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { DnsHostResolver } from '../../adapters/http-sender/dns-host-resolver.js';
-import { SafeHttpSender } from '../../adapters/http-sender/safe-http-sender.js';
-import { PostgresDeliveryStore } from '../../adapters/postgres/delivery/delivery-store.js';
-import { PostgresEndpointContracts } from '../../adapters/postgres/endpoints/endpoint-contracts.js';
-import { PostgresEventContracts } from '../../adapters/postgres/ingestion/event-contracts.js';
+import { DnsHostResolver } from '../../adapters/dns/dns-host-resolver.js';
+import { SafeHttpSender } from '../../features/delivery/adapters/http-sender/safe-http-sender.js';
+import { PostgresDeliveryStore } from '../../features/delivery/adapters/postgres/delivery-store.js';
+import { PostgresEndpointContracts } from '../../features/endpoints/adapters/postgres/endpoint-contracts.js';
+import { PostgresEventContracts } from '../../features/ingestion/adapters/postgres/event-contracts.js';
 import { createPool } from '../../adapters/postgres/pool.js';
 import { Deliver } from '../../features/delivery/use-cases/deliver.use-case.js';
 import { systemClock } from '../../platform/clock.js';

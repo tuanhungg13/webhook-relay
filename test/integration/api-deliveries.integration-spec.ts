@@ -1,7 +1,7 @@
 import request from 'supertest';
-import { PostgresDeliveryStore } from '../../src/adapters/postgres/delivery/delivery-store.js';
-import { PostgresEndpointContracts } from '../../src/adapters/postgres/endpoints/endpoint-contracts.js';
-import { PostgresEventContracts } from '../../src/adapters/postgres/ingestion/event-contracts.js';
+import { PostgresDeliveryStore } from '../../src/features/delivery/adapters/postgres/delivery-store.js';
+import { PostgresEndpointContracts } from '../../src/features/endpoints/adapters/postgres/endpoint-contracts.js';
+import { PostgresEventContracts } from '../../src/features/ingestion/adapters/postgres/event-contracts.js';
 import type {
   SendOutcome,
   WebhookSender,

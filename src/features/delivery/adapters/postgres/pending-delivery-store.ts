@@ -1,10 +1,10 @@
-import { idToUuid } from '../../../core/id.js';
+import { idToUuid } from '../../../../core/id.js';
 import type {
   NewDeliveries,
   PendingDeliveryStore,
-} from '../../../features/delivery/ports/pending-delivery-store.port.js';
-import type { Transaction } from '../../../platform/transaction.js';
-import { clientOf } from '../transaction.js';
+} from '../../ports/pending-delivery-store.port.js';
+import type { Transaction } from '../../../../platform/transaction.js';
+import { clientOf } from '../../../../adapters/postgres/transaction.js';
 
 /**
  * Hiện thực port `PendingDeliveryStore` bằng Postgres. Không cần pool: luôn ghi trên transaction

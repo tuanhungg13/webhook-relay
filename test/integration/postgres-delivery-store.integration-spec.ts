@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { PostgresAccessStore } from '../../src/adapters/postgres/access/access-store.js';
-import { PostgresDeliveryStore } from '../../src/adapters/postgres/delivery/delivery-store.js';
-import { PostgresEndpointStore } from '../../src/adapters/postgres/endpoints/endpoint-store.js';
+import { PostgresAccessStore } from '../../src/features/access/adapters/postgres/access-store.js';
+import { PostgresDeliveryStore } from '../../src/features/delivery/adapters/postgres/delivery-store.js';
+import { PostgresEndpointStore } from '../../src/features/endpoints/adapters/postgres/endpoint-store.js';
 import { runMigrations } from '../../src/adapters/postgres/migrator.js';
 import { type Id, idFromUuid, idToUuid, newId } from '../../src/core/id.js';
 import { CreateApp } from '../../src/features/access/use-cases/create-app.use-case.js';

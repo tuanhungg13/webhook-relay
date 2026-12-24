@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { PostgresAccessStore } from '../../src/adapters/postgres/access/access-store.js';
+import { PostgresAccessStore } from '../../src/features/access/adapters/postgres/access-store.js';
 import { runMigrations } from '../../src/adapters/postgres/migrator.js';
 import { createLogger } from '../../src/platform/logger.js';
 import { describeAccessStoreContract } from '../contract/access-store.contract.js';

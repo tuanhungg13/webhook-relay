@@ -6,6 +6,7 @@ import {
 } from '../../../core/webhook-signature.js';
 import { generateWebhookSecret } from '../../../core/webhook-secret.js';
 import type {
+  ActiveEndpointTarget,
   EndpointHealth,
   EndpointTarget,
 } from '../../endpoints/contract/endpoints.contract.js';
@@ -57,7 +58,7 @@ let reported: Array<Parameters<EndpointHealth['recordOutcome']>[1]>;
 const findContent = vi.fn(() => Promise.resolve(event));
 
 /** Dựng một sự kiện + endpoint + delivery `pending` rồi giành quyền nó. */
-async function seed(overrides: Partial<EndpointTarget> = {}) {
+async function seed(overrides: Partial<ActiveEndpointTarget> = {}) {
   store = new InMemoryDeliveryStore();
   reported = [];
   findContent.mockClear();
@@ -71,12 +72,11 @@ async function seed(overrides: Partial<EndpointTarget> = {}) {
     payload: { order_id: 'o1', note: 'xin chào' },
   };
   endpoint = {
+    status: 'active',
     url: 'https://shop.example/hook',
     secret: SECRET,
     previousSecret: null,
     previousSecretExpiresAt: null,
-    deletedAt: null,
-    disabledAt: null,
     ...overrides,
   };
   store.deliveries.set(id, {
@@ -252,12 +252,13 @@ describe('Deliver', () => {
   });
 
   it.each([
-    ['deletedAt', 'endpoint_deleted'],
-    ['disabledAt', 'endpoint_disabled'],
+    ['deleted', 'endpoint_deleted'],
+    ['disabled', 'endpoint_disabled'],
   ] as const)(
-    'fails without sending when the endpoint has %s (U9)',
-    async (field, reason) => {
-      await seed({ [field]: new Date('2026-10-08T09:00:00Z') });
+    'fails without sending when the endpoint is %s (U9)',
+    async (status, reason) => {
+      await seed();
+      endpoint = { status };
       const sender = new FakeSender();
 
       const result = await makeDeliver(sender).execute(claim);
@@ -286,7 +287,8 @@ describe('Deliver', () => {
 
   it('sends to the endpoint URL current at processing time (U11, WRK-06)', async () => {
     await seed();
-    endpoint = { ...endpoint!, url: 'https://new.example/hook' };
+    // App đổi URL sau khi worker đã giành quyền delivery.
+    Object.assign(endpoint!, { url: 'https://new.example/hook' });
     const sender = new FakeSender();
 
     await makeDeliver(sender).execute(claim);

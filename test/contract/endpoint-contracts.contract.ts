@@ -79,33 +79,42 @@ export function describeEndpointContracts(
       });
     });
 
-    it('MC2: findTarget returns the current endpoint, deleted and disabled ones included (WRK-06)', async () => {
+    it('MC2: findTarget returns the current url and secrets of an active endpoint (WRK-06)', async () => {
       const id = await add({
         previousSecret: 'whsec_old',
         previousSecretExpiresAt: at,
       });
       const target = {
+        status: 'active',
         url: 'https://shop.example/hook',
         secret: 'whsec_current',
         previousSecret: 'whsec_old',
         previousSecretExpiresAt: at,
-        deletedAt: null,
-        disabledAt: null,
       };
       expect(await h.contracts.findTarget(id)).toEqual(target);
 
       await h.store.update(appId, id, { url: 'https://new.example/h' }, at);
-      await h.store.disable(appId, id, at);
-      await h.store.softDelete(appId, id, at);
       expect(await h.contracts.findTarget(id)).toEqual({
         ...target,
         url: 'https://new.example/h',
-        deletedAt: at,
-        disabledAt: at,
       });
       expect(
         await h.contracts.findTarget(newId('endpoint', at.getTime())),
       ).toBeNull();
+    });
+
+    // `toEqual` với object chỉ có `status`: secret của endpoint đã dừng không được lọt ra ngoài.
+    it('MC2b: findTarget says disabled or deleted without any secret; deleted wins over disabled', async () => {
+      const id = await add();
+      await h.store.disable(appId, id, at);
+      expect(await h.contracts.findTarget(id)).toEqual({ status: 'disabled' });
+      await h.store.enable(appId, id, at);
+      expect(await h.contracts.findTarget(id)).toMatchObject({
+        status: 'active',
+      });
+      await h.store.disable(appId, id, at);
+      await h.store.softDelete(appId, id, at);
+      expect(await h.contracts.findTarget(id)).toEqual({ status: 'deleted' });
     });
 
     it('MC3: recordOutcome keeps the first failure time and clears it on success (RTY-10)', async () => {

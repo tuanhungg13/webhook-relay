@@ -26,7 +26,7 @@ export type SendOutcome =
         | 'connection_error';
     };
 
-/** Port gửi một request webhook ra ngoài (adapter: `adapters/http-sender`). */
+/** Port gửi một request webhook ra ngoài (hiện thực: `SafeHttpSender`). */
 export interface WebhookSender {
   /** Gửi một lần, không retry. Không ném lỗi: mọi thất bại là một `SendOutcome`. */
   send(request: SendRequest): Promise<SendOutcome>;

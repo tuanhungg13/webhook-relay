@@ -29,23 +29,30 @@ export interface EndpointSubscriptions {
 }
 
 /**
- * Phần của endpoint cần để gửi webhook. Có secret dạng rõ (cần để ký, SEC-21): chỉ worker được
- * dùng, không bao giờ đưa vào log hay phản hồi API (SEC-13).
+ * Endpoint còn hoạt động, kèm những gì cần để gửi webhook. Có secret dạng rõ (cần để ký, SEC-21):
+ * chỉ worker được dùng, không bao giờ đưa vào log hay phản hồi API (SEC-13).
  */
-export interface EndpointTarget {
+export interface ActiveEndpointTarget {
+  status: 'active';
   url: string;
   secret: string;
   previousSecret: string | null;
   previousSecretExpiresAt: Date | null;
-  deletedAt: Date | null;
-  disabledAt: Date | null;
 }
+
+/**
+ * Đích gửi của một endpoint. Khi nào endpoint còn hoạt động là do module này quyết định; bên gọi
+ * chỉ nhận kết luận, và chỉ nhận secret khi thật sự được gửi. Vừa xóa vừa bị vô hiệu hóa thì là
+ * `deleted`.
+ */
+export type EndpointTarget =
+  ActiveEndpointTarget | { status: 'deleted' } | { status: 'disabled' };
 
 /** Đọc đích gửi của một endpoint. */
 export interface EndpointTargets {
   /**
-   * Endpoint ở trạng thái HIỆN TẠI (WRK-06), kể cả đã xóa mềm hay bị vô hiệu hóa để bên gọi tự
-   * quyết định; `null` nếu chưa từng tồn tại.
+   * Đích gửi ở trạng thái HIỆN TẠI (WRK-06), không phải lúc tạo delivery; `null` nếu endpoint chưa
+   * từng tồn tại.
    */
   findTarget(id: Id<'endpoint'>): Promise<EndpointTarget | null>;
 }

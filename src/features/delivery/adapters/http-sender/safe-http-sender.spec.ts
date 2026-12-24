@@ -5,9 +5,9 @@ import https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FakeHostResolver } from '../../../test/fakes/fake-host-resolver.js';
-import { parseCidrList } from '../../core/ip-policy.js';
-import type { SendRequest } from '../../features/delivery/ports/webhook-sender.port.js';
+import { FakeHostResolver } from '../../../../../test/fakes/fake-host-resolver.js';
+import { parseCidrList } from '../../../../core/ip-policy.js';
+import type { SendRequest } from '../../ports/webhook-sender.port.js';
 import { classifyError, SafeHttpSender } from './safe-http-sender.js';
 
 const LOOPBACK_ALLOWLIST = parseCidrList('127.0.0.0/8');

@@ -4,8 +4,8 @@ import type { Id } from '../../../core/id.js';
  * Các thao tác đọc/ghi dữ liệu mà use case quản lý app và API key cần.
  *
  * Đây là một "port": chỉ mô tả CẦN LÀM GÌ, không nói làm bằng cách nào. Bản chạy thật là
- * `PostgresAccessStore` (thư mục adapters/postgres). Use case chỉ biết interface này, nên đổi
- * cách lưu trữ hoặc dùng bản giả khi test thì không phải sửa use case.
+ * `PostgresAccessStore` (thư mục `adapters/postgres` của module này). Use case chỉ biết interface
+ * này, nên đổi cách lưu trữ hoặc dùng bản giả khi test thì không phải sửa use case.
  */
 export interface AccessStore {
   /** Lưu một app mới. */

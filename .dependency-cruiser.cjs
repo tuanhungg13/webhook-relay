@@ -16,6 +16,8 @@ const CONTRACT_CONSUMERS = {
   ingestion: ['delivery'],
 };
 const ANY_CONTRACT = '^src/features/[^/]+/contract/[^/]+\\.contract\\.ts$';
+/** Adapter riêng của từng module: `features/<module>/adapters/<công nghệ>/`. */
+const MODULE_ADAPTERS = '^src/features/[^/]+/adapters/';
 
 /** Mỗi contract một luật: chỉ chính module đó và các module đã khai mới được import. */
 const contractConsumerRules = Object.entries(CONTRACT_CONSUMERS).map(([owner, consumers]) => ({
@@ -23,8 +25,8 @@ const contractConsumerRules = Object.entries(CONTRACT_CONSUMERS).map(([owner, co
   comment: `ARCH-12: only ${consumers.join(', ')} may use the contract of ${owner}; see CONTRACT_CONSUMERS.`,
   severity: 'error',
   from: {
-    path: '^src/(features|adapters/postgres)/',
-    pathNot: `^src/(features|adapters/postgres)/(${[owner, ...consumers].join('|')})/`,
+    path: '^src/features/',
+    pathNot: `^src/features/(${[owner, ...consumers].join('|')})/`,
   },
   to: { path: `^src/features/${owner}/contract/` },
 }));
@@ -68,7 +70,7 @@ module.exports = {
     // có tên trong CONTRACT_CONSUMERS.
     {
       name: 'features-no-cross-feature',
-      comment: 'ARCH-12: a module reaches another module only through its contract, never its ports or use cases.',
+      comment: 'ARCH-12: a module reaches another module only through its contract, never its ports, use cases or adapters.',
       severity: 'error',
       from: { path: '^src/features/([^/]+)/' },
       to: { path: '^src/features/', pathNot: ['^src/features/$1/', ANY_CONTRACT] },
@@ -78,7 +80,7 @@ module.exports = {
       name: 'contract-without-consumers',
       comment: 'ARCH-12: this contract is not listed in CONTRACT_CONSUMERS, so no other module may use it.',
       severity: 'error',
-      from: { path: '^src/(?:features|adapters/postgres)/([^/]+)/' },
+      from: { path: '^src/features/([^/]+)/' },
       to: {
         path: '^src/features/[^/]+/contract/',
         pathNot: ['^src/features/$1/', `^src/features/(${Object.keys(CONTRACT_CONSUMERS).join('|')})/`],
@@ -99,60 +101,57 @@ module.exports = {
       to: { pathNot: ['^src/core/', '^src/platform/transaction\\.ts$'] },
     },
     {
-      name: 'features-no-adapters-or-apps',
-      comment: 'ARCH table: features depend on ports, never on adapters or composition roots.',
+      name: 'features-no-apps',
+      comment: 'ARCH table: features never depend on composition roots.',
       severity: 'error',
       from: { path: '^src/features/' },
-      to: { path: '^src/(adapters|apps)/' },
+      to: { path: '^src/apps/' },
     },
+    // --- Adapter nằm cạnh use case trong cùng module (D-25), nên hướng phụ thuộc phải do lint giữ.
     {
-      name: 'adapters-only-feature-ports',
-      comment: 'ARCH table: adapters import a feature only to implement its ports (*.port.ts) or contracts (*.contract.ts).',
+      name: 'module-logic-no-adapters',
+      comment: 'ARCH-01: use cases, ports, contracts and http know ports only; even the adapters of their own module are wired by apps.',
       severity: 'error',
-      from: { path: '^src/adapters/' },
-      to: { path: '^src/features/', pathNot: '\\.(port|contract)\\.ts$' },
+      from: { path: '^src/features/', pathNot: MODULE_ADAPTERS },
+      to: { path: ['^src/adapters/', MODULE_ADAPTERS] },
     },
     {
-      name: 'adapters-feature-types-only',
+      name: 'module-adapters-only-ports',
+      comment: 'ARCH table: an adapter implements ports (*.port.ts) or contracts (*.contract.ts); it never calls use cases or http.',
+      severity: 'error',
+      from: { path: MODULE_ADAPTERS },
+      to: { path: '^src/features/', pathNot: ['\\.(port|contract)\\.ts$', MODULE_ADAPTERS] },
+    },
+    {
+      name: 'module-adapters-types-only',
       comment: 'ARCH-03: ports hold no running code; a rule shared by an adapter and its fake belongs to core.',
       severity: 'error',
+      from: { path: MODULE_ADAPTERS },
+      to: { path: '^src/features/', pathNot: MODULE_ADAPTERS, dependencyTypesNot: ['type-only'] },
+    },
+    {
+      name: 'adapters-shared-know-no-module',
+      comment: 'ARCH-01: src/adapters holds only what several modules share (pool, transaction, migrator, DNS) and knows none of them.',
+      severity: 'error',
       from: { path: '^src/adapters/' },
-      to: { path: '^src/features/', dependencyTypesNot: ['type-only'] },
+      to: { path: '^src/(features|apps)/' },
     },
     {
-      name: 'postgres-module-own-feature',
-      comment: 'ARCH-16: adapters/postgres/<module> serves features/<module>, plus contracts that module may use.',
+      name: 'adapters-no-cross-technology',
+      comment: 'ARCH table: an adapter does not import an adapter of another technology.',
       severity: 'error',
-      from: { path: '^src/adapters/postgres/([^/]+)/' },
-      to: { path: '^src/features/', pathNot: ['^src/features/$1/', ANY_CONTRACT] },
+      from: { path: '^src/(?:adapters|features/[^/]+/adapters)/([^/]+)/' },
+      to: {
+        path: '^src/(?:adapters|features/[^/]+/adapters)/',
+        pathNot: '^src/(?:adapters|features/[^/]+/adapters)/$1/',
+      },
     },
     {
-      name: 'postgres-no-cross-module',
-      comment: 'ARCH-16: the Postgres code of one module never imports that of another module.',
+      name: 'pg-only-in-postgres-adapters',
+      comment: 'ARCH-16: only Postgres adapters talk to the database; apps only create the pool and pass it on.',
       severity: 'error',
-      from: { path: '^src/adapters/postgres/([^/]+)/' },
-      to: { path: '^src/adapters/postgres/[^/]+/', pathNot: '^src/adapters/postgres/$1/' },
-    },
-    {
-      name: 'postgres-shared-knows-no-module',
-      comment: 'ARCH-16: files at the root of adapters/postgres (pool, transaction, migrator) serve every module and know none.',
-      severity: 'error',
-      from: { path: '^src/adapters/postgres/[^/]+\\.ts$', pathNot: NOT_TESTS },
-      to: { path: ['^src/features/', '^src/adapters/postgres/[^/]+/'] },
-    },
-    {
-      name: 'http-sender-delivery-only',
-      comment: 'ARCH-12: http-sender implements a port of delivery; what it shares with endpoints lives in core.',
-      severity: 'error',
-      from: { path: '^src/adapters/http-sender/' },
-      to: { path: '^src/features/', pathNot: '^src/features/delivery/ports/' },
-    },
-    {
-      name: 'adapters-no-cross-technology-or-apps',
-      comment: 'ARCH table: an adapter does not import another technology’s adapter or apps.',
-      severity: 'error',
-      from: { path: '^src/adapters/([^/]+)/' },
-      to: { path: '^src/(adapters|apps)/', pathNot: '^src/adapters/$1/' },
+      from: { path: '^src/', pathNot: ['^src/(?:adapters|features/[^/]+/adapters)/postgres/', '^src/apps/'] },
+      to: { path: 'node_modules/(?:@types/)?pg/' },
     },
     {
       name: 'platform-no-business',

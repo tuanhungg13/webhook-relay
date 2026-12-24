@@ -1,7 +1,7 @@
 import pg from 'pg';
-import { PostgresAccessStore } from '../../src/adapters/postgres/access/access-store.js';
-import { PostgresEndpointContracts } from '../../src/adapters/postgres/endpoints/endpoint-contracts.js';
-import { PostgresEndpointStore } from '../../src/adapters/postgres/endpoints/endpoint-store.js';
+import { PostgresAccessStore } from '../../src/features/access/adapters/postgres/access-store.js';
+import { PostgresEndpointContracts } from '../../src/features/endpoints/adapters/postgres/endpoint-contracts.js';
+import { PostgresEndpointStore } from '../../src/features/endpoints/adapters/postgres/endpoint-store.js';
 import { runMigrations } from '../../src/adapters/postgres/migrator.js';
 import {
   toTransaction,

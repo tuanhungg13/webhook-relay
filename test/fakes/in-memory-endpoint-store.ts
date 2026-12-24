@@ -160,18 +160,19 @@ export class InMemoryEndpointStore
     return Promise.resolve(found.map((row) => row.id));
   }
 
-  /** Đích gửi hiện tại, kể cả đã xóa mềm hay bị vô hiệu hóa. */
+  /** Đích gửi hiện tại; đã xóa mềm hay bị vô hiệu hóa thì chỉ trả trạng thái, không kèm secret. */
   findTarget(id: Id<'endpoint'>): Promise<EndpointTarget | null> {
     const row = this.rows.get(id);
     if (!row) return Promise.resolve(null);
+    if (row.deletedAt) return Promise.resolve({ status: 'deleted' });
+    if (row.disabledAt) return Promise.resolve({ status: 'disabled' });
     return Promise.resolve(
       structuredClone({
+        status: 'active' as const,
         url: row.url,
         secret: row.secret,
         previousSecret: row.previousSecret,
         previousSecretExpiresAt: row.previousSecretExpiresAt,
-        deletedAt: row.deletedAt,
-        disabledAt: row.disabledAt,
       }),
     );
   }

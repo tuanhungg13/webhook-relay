@@ -11,8 +11,8 @@ export interface NewDeliveries {
 }
 
 /**
- * Port tạo delivery mới khi fan-out (adapter: `adapters/postgres`). Tách khỏi `DeliveryStore` của
- * worker vì tiến trình khác dùng (ARCH-14).
+ * Port tạo delivery mới khi fan-out (hiện thực: `PostgresPendingDeliveryStore`). Tách khỏi
+ * `DeliveryStore` của worker vì tiến trình khác dùng (ARCH-14).
  */
 export interface PendingDeliveryStore {
   /** Thêm các delivery `pending`, chưa có attempt nào, trong transaction `tx` của bên gọi. */

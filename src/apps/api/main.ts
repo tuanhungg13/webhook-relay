@@ -1,5 +1,5 @@
 import { NestFactory } from '@nestjs/core';
-import { DnsHostResolver } from '../../adapters/http-sender/dns-host-resolver.js';
+import { DnsHostResolver } from '../../adapters/dns/dns-host-resolver.js';
 import { createPool } from '../../adapters/postgres/pool.js';
 import { loadApiConfig } from '../../platform/config.js';
 import {

@@ -1,7 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import type pg from 'pg';
 import request from 'supertest';
-import { PostgresAccessStore } from '../../src/adapters/postgres/access/access-store.js';
+import { PostgresAccessStore } from '../../src/features/access/adapters/postgres/access-store.js';
 import { runMigrations } from '../../src/adapters/postgres/migrator.js';
 import { createPool } from '../../src/adapters/postgres/pool.js';
 import { CreateApp } from '../../src/features/access/use-cases/create-app.use-case.js';

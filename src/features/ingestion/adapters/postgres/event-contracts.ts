@@ -1,10 +1,10 @@
 import type pg from 'pg';
-import { type Id, idToUuid } from '../../../core/id.js';
+import { type Id, idToUuid } from '../../../../core/id.js';
 import type {
   EventContent,
   EventContents,
   EventOwnership,
-} from '../../../features/ingestion/contract/ingestion.contract.js';
+} from '../../contract/ingestion.contract.js';
 
 /** Hiện thực các contract mà module ingestion mở cho module khác, trên bảng `events`. */
 export class PostgresEventContracts implements EventContents, EventOwnership {

@@ -2,8 +2,8 @@ import { globSync, readFileSync } from 'node:fs';
 import { findTableUsages, nonTypeStatements } from './sql-table-usage.js';
 
 /**
- * Bảng → module sở hữu (ARCH-16). Chỉ `adapters/postgres/<module>/` được viết SQL lên bảng của
- * module đó, kể cả `SELECT` và `JOIN`. Thêm bảng mới thì phải khai chủ ở đây, không thì test đỏ.
+ * Bảng → module sở hữu (ARCH-16). Chỉ `features/<module>/adapters/postgres/` được viết SQL lên bảng
+ * của module đó, kể cả `SELECT` và `JOIN`. Thêm bảng mới thì phải khai chủ ở đây, không thì test đỏ.
  */
 const TABLE_OWNERS: Record<string, string> = {
   apps: 'access',
@@ -30,9 +30,15 @@ function sourceFiles(pattern: string): string[] {
     .sort();
 }
 
-/** Module của một file adapter Postgres; file nằm ngay ở gốc (`pool.ts`...) thì không thuộc ai. */
+/** Mọi adapter Postgres: của từng module và phần dùng chung ở `src/adapters/postgres/`. */
+const POSTGRES_ADAPTERS = [
+  ...sourceFiles('src/features/*/adapters/postgres/**/*.ts'),
+  ...sourceFiles('src/adapters/postgres/**/*.ts'),
+];
+
+/** Module của một file adapter Postgres; file dùng chung (`pool.ts`...) thì không thuộc ai. */
 function postgresModule(file: string): string | null {
-  return /^src\/adapters\/postgres\/([^/]+)\//.exec(file)?.[1] ?? null;
+  return /^src\/features\/([^/]+)\//.exec(file)?.[1] ?? null;
 }
 
 describe('table ownership (ARCH-16)', () => {
@@ -42,21 +48,29 @@ describe('table ownership (ARCH-16)', () => {
   });
 
   it('a Postgres adapter only touches tables of its own module', () => {
-    const violations = sourceFiles('src/adapters/postgres/**/*.ts').flatMap(
-      (file) =>
-        findTableUsages(readFileSync(file, 'utf8'), TABLES, 'any')
-          .filter(
-            ({ table }) =>
-              table === null || TABLE_OWNERS[table] !== postgresModule(file),
-          )
-          .map(({ table, line }) => `${file}:${line} ${table ?? '<dynamic>'}`),
+    const usages = POSTGRES_ADAPTERS.flatMap((file) =>
+      findTableUsages(readFileSync(file, 'utf8'), TABLES, 'any').map(
+        (usage) => ({ ...usage, file }),
+      ),
     );
+    const violations = usages
+      .filter(
+        ({ table, file }) =>
+          table === null || TABLE_OWNERS[table] !== postgresModule(file),
+      )
+      .map(
+        ({ table, line, file }) => `${file}:${line} ${table ?? '<dynamic>'}`,
+      );
     expect(violations).toEqual([]);
+    // Mỗi module có bảng đều phải bị soi; thiếu tức là đường dẫn ở trên đã lệch và test xanh giả.
+    expect(new Set(usages.map(({ file }) => postgresModule(file)))).toEqual(
+      new Set(Object.values(TABLE_OWNERS)),
+    );
   });
 
-  it('no SQL on tables outside adapters/postgres', () => {
+  it('no SQL on tables outside the Postgres adapters', () => {
     const violations = sourceFiles('src/**/*.ts')
-      .filter((file) => !file.startsWith('src/adapters/postgres/'))
+      .filter((file) => !POSTGRES_ADAPTERS.includes(file))
       .flatMap((file) =>
         findTableUsages(readFileSync(file, 'utf8'), TABLES, 'sql').map(
           ({ table, line }) => `${file}:${line} ${table ?? '<dynamic>'}`,

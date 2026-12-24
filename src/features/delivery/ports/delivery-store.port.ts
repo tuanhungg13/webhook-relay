@@ -62,7 +62,7 @@ export interface RecordAttemptInput {
   now: Date;
 }
 
-/** Port lưu trữ delivery của worker (adapter: `adapters/postgres`). */
+/** Port lưu trữ delivery của worker (hiện thực: `PostgresDeliveryStore`). */
 export interface DeliveryStore {
   /**
    * Giành quyền tối đa `limit` delivery: `pending` đã đến hạn (sớm tối đa 1 giây) và `in_flight`

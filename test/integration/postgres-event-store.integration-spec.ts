@@ -1,7 +1,7 @@
 import pg from 'pg';
-import { PostgresAccessStore } from '../../src/adapters/postgres/access/access-store.js';
-import { PostgresEventContracts } from '../../src/adapters/postgres/ingestion/event-contracts.js';
-import { PostgresEventStore } from '../../src/adapters/postgres/ingestion/event-store.js';
+import { PostgresAccessStore } from '../../src/features/access/adapters/postgres/access-store.js';
+import { PostgresEventContracts } from '../../src/features/ingestion/adapters/postgres/event-contracts.js';
+import { PostgresEventStore } from '../../src/features/ingestion/adapters/postgres/event-store.js';
 import { runMigrations } from '../../src/adapters/postgres/migrator.js';
 import { type Id, idToUuid } from '../../src/core/id.js';
 import { CreateApp } from '../../src/features/access/use-cases/create-app.use-case.js';

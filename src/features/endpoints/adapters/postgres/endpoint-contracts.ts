@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { type Id, idFromUuid, idToUuid } from '../../../core/id.js';
+import { type Id, idFromUuid, idToUuid } from '../../../../core/id.js';
 import type {
   EndpointHealth,
   EndpointOwnership,
@@ -7,9 +7,9 @@ import type {
   EndpointTarget,
   EndpointTargets,
   SubscriptionQuery,
-} from '../../../features/endpoints/contract/endpoints.contract.js';
-import type { Transaction } from '../../../platform/transaction.js';
-import { clientOf } from '../transaction.js';
+} from '../../contract/endpoints.contract.js';
+import type { Transaction } from '../../../../platform/transaction.js';
+import { clientOf } from '../../../../adapters/postgres/transaction.js';
 
 /** Các cột của `endpoints` cần để gửi webhook, như `pg` trả về. */
 interface TargetRow {
@@ -51,7 +51,10 @@ export class PostgresEndpointContracts
     return rows.map((row) => idFromUuid('endpoint', row.id));
   }
 
-  /** Không lọc `deleted_at`, `disabled_at`: worker cần biết để kết thúc delivery đúng lý do. */
+  /**
+   * Không lọc `deleted_at`, `disabled_at` trong SQL: bên gọi cần biết vì sao không gửi được nữa, chứ
+   * không chỉ "không tìm thấy".
+   */
   async findTarget(id: Id<'endpoint'>): Promise<EndpointTarget | null> {
     const { rows } = await this.pool.query<TargetRow>(
       `SELECT url, secret, previous_secret, previous_secret_expires_at, deleted_at, disabled_at
@@ -60,13 +63,14 @@ export class PostgresEndpointContracts
     );
     const row = rows[0];
     if (!row) return null;
+    if (row.deleted_at) return { status: 'deleted' };
+    if (row.disabled_at) return { status: 'disabled' };
     return {
+      status: 'active',
       url: row.url,
       secret: row.secret,
       previousSecret: row.previous_secret,
       previousSecretExpiresAt: row.previous_secret_expires_at,
-      deletedAt: row.deleted_at,
-      disabledAt: row.disabled_at,
     };
   }
 

@@ -7,7 +7,7 @@ import {
 
 /**
  * Bộ phân giải tên miền ra danh sách IP. Khai báo ở core vì cả lúc đăng ký endpoint lẫn lúc gửi
- * webhook đều cần; core chỉ mô tả, phần gọi DNS nằm ở `adapters/http-sender/dns-host-resolver`.
+ * webhook đều cần; core chỉ mô tả, phần gọi DNS nằm ở `adapters/dns/dns-host-resolver`.
  */
 export interface HostResolver {
   /** Trả mọi IP của `host`. Ném lỗi khi không phân giải được hoặc quá thời hạn. */

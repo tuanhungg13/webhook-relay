@@ -12,6 +12,7 @@ import {
 import type { Clock } from '../../../platform/clock.js';
 import { errorFields, type Logger } from '../../../platform/logger.js';
 import type {
+  ActiveEndpointTarget,
   EndpointHealth,
   EndpointTarget,
   EndpointTargets,
@@ -35,6 +36,15 @@ import type {
 
 /** Chờ trước lần ghi kết quả thứ 2 và thứ 3 khi DB lỗi tạm thời (quyết định #20 của lát 6). */
 const RECORD_RETRY_DELAYS_MS = [200, 400];
+
+/** Lý do kết thúc delivery ứng với từng trạng thái không gửi được nữa của endpoint. */
+const GONE_REASONS = {
+  deleted: 'endpoint_deleted',
+  disabled: 'endpoint_disabled',
+} as const satisfies Record<
+  Exclude<EndpointTarget['status'], 'active'>,
+  EndpointGoneReason
+>;
 
 /**
  * Kết quả xử lý một delivery, để vòng lặp log: đã gửi (kèm `attempt_count` sau lần này,
@@ -96,14 +106,14 @@ export class Deliver {
     // 1. Nạp endpoint HIỆN TẠI (WRK-06); còn hoạt động mới nạp payload của sự kiện
     const endpoint = await endpoints.findTarget(claim.endpointId);
     if (!endpoint) throw new Error(`delivery ${claim.id} has no endpoint`);
-    const goneReason = endpointGoneReason(endpoint);
-    if (goneReason) {
+    if (endpoint.status !== 'active') {
+      const reason = GONE_REASONS[endpoint.status];
       const written = await store.failForEndpoint(claim, {
-        reason: goneReason,
+        reason,
         now: clock.now(),
       });
       return written === 'done'
-        ? { status: 'endpoint_gone', reason: goneReason }
+        ? { status: 'endpoint_gone', reason }
         : { status: 'lease_lost' };
     }
     const event = await events.findContent(claim.eventId);
@@ -141,7 +151,7 @@ export class Deliver {
    */
   private buildRequest(
     event: EventContent,
-    endpoint: EndpointTarget,
+    endpoint: ActiveEndpointTarget,
     sentAt: Date,
   ) {
     const body = serializeWebhookBody(event);
@@ -204,15 +214,6 @@ export class Deliver {
       this.deps.endpoints.recordOutcome(claim.endpointId, outcome, tx),
     );
   }
-}
-
-/** Lý do kết thúc delivery nếu endpoint đã xóa hoặc đang vô hiệu hóa; `null` nếu còn hoạt động. */
-function endpointGoneReason(
-  endpoint: EndpointTarget,
-): EndpointGoneReason | null {
-  if (endpoint.deletedAt) return 'endpoint_deleted';
-  if (endpoint.disabledAt) return 'endpoint_disabled';
-  return null;
 }
 
 /** Đổi outcome thành attempt cần ghi: có mã HTTP thì kèm snippet, không thì nhãn lỗi. */

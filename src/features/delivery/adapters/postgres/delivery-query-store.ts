@@ -4,18 +4,18 @@ import {
   DELIVERY_STATUSES,
   type DeliveryFailedReason,
   type DeliveryStatus,
-} from '../../../core/delivery-state.js';
-import { type Id, idFromUuid, idToUuid } from '../../../core/id.js';
+} from '../../../../core/delivery-state.js';
+import { type Id, idFromUuid, idToUuid } from '../../../../core/id.js';
 import type {
   AttemptRecord,
   DeliveryListQuery,
   DeliveryQueryStore,
   DeliverySummary,
-} from '../../../features/delivery/ports/delivery-query-store.port.js';
+} from '../../ports/delivery-query-store.port.js';
 import type {
   EventDeliveries,
   EventDelivery,
-} from '../../../features/ingestion/contract/ingestion.contract.js';
+} from '../../../ingestion/contract/ingestion.contract.js';
 
 /** Các cột của `deliveries` mà App được xem; không có cột lease, cổng, trace (WRK-09). */
 const DELIVERY_COLUMNS = `id, event_id, endpoint_id, status, failed_reason, attempt_count,

@@ -1,12 +1,12 @@
 import type pg from 'pg';
-import { type Id, idFromUuid, idToUuid } from '../../../core/id.js';
+import { type Id, idFromUuid, idToUuid } from '../../../../core/id.js';
 import type {
   Endpoint,
   EndpointDisabledReason,
   EndpointListQuery,
   EndpointPatch,
   EndpointStore,
-} from '../../../features/endpoints/ports/endpoint-store.port.js';
+} from '../../ports/endpoint-store.port.js';
 
 /** Các cột đọc ra của bảng `endpoints`, dùng chung cho mọi câu `SELECT`/`RETURNING`. */
 const COLUMNS = `id, app_id, customer_id, url, event_types, secret, previous_secret,

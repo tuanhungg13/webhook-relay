@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { type Id, idFromUuid, idToUuid } from '../../../core/id.js';
+import { type Id, idFromUuid, idToUuid } from '../../../../core/id.js';
 import type {
   EventListQuery,
   EventRecord,
@@ -8,9 +8,12 @@ import type {
   IdempotencyClaim,
   IngestOutcome,
   NewEvent,
-} from '../../../features/ingestion/ports/event-store.port.js';
-import type { TransactionStep } from '../../../platform/transaction.js';
-import { toTransaction, withTransaction } from '../transaction.js';
+} from '../../ports/event-store.port.js';
+import type { TransactionStep } from '../../../../platform/transaction.js';
+import {
+  toTransaction,
+  withTransaction,
+} from '../../../../adapters/postgres/transaction.js';
 
 /** Một dòng `events` (không payload) như `pg` trả về. */
 interface EventRow {

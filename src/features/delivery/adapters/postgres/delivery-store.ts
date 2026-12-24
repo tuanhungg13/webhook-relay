@@ -1,6 +1,6 @@
 import type pg from 'pg';
-import { maxExpiredInBatch } from '../../../core/claim-batch.js';
-import { type Id, idFromUuid, idToUuid } from '../../../core/id.js';
+import { maxExpiredInBatch } from '../../../../core/claim-batch.js';
+import { type Id, idFromUuid, idToUuid } from '../../../../core/id.js';
 import type {
   ClaimDueInput,
   ClaimedDelivery,
@@ -9,9 +9,12 @@ import type {
   GuardedWriteResult,
   NewAttempt,
   RecordAttemptInput,
-} from '../../../features/delivery/ports/delivery-store.port.js';
-import type { TransactionStep } from '../../../platform/transaction.js';
-import { toTransaction, withTransaction } from '../transaction.js';
+} from '../../ports/delivery-store.port.js';
+import type { TransactionStep } from '../../../../platform/transaction.js';
+import {
+  toTransaction,
+  withTransaction,
+} from '../../../../adapters/postgres/transaction.js';
 
 /** Một dòng `deliveries` vừa giành quyền, như `RETURNING` trả về. */
 interface ClaimRow {

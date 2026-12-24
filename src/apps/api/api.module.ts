@@ -1,13 +1,13 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import pg from 'pg';
-import { PostgresAccessStore } from '../../adapters/postgres/access/access-store.js';
-import { PostgresDeliveryQueryStore } from '../../adapters/postgres/delivery/delivery-query-store.js';
-import { PostgresPendingDeliveryStore } from '../../adapters/postgres/delivery/pending-delivery-store.js';
-import { PostgresEndpointContracts } from '../../adapters/postgres/endpoints/endpoint-contracts.js';
-import { PostgresEndpointStore } from '../../adapters/postgres/endpoints/endpoint-store.js';
-import { PostgresEventContracts } from '../../adapters/postgres/ingestion/event-contracts.js';
-import { PostgresEventStore } from '../../adapters/postgres/ingestion/event-store.js';
+import { PostgresAccessStore } from '../../features/access/adapters/postgres/access-store.js';
+import { PostgresDeliveryQueryStore } from '../../features/delivery/adapters/postgres/delivery-query-store.js';
+import { PostgresPendingDeliveryStore } from '../../features/delivery/adapters/postgres/pending-delivery-store.js';
+import { PostgresEndpointContracts } from '../../features/endpoints/adapters/postgres/endpoint-contracts.js';
+import { PostgresEndpointStore } from '../../features/endpoints/adapters/postgres/endpoint-store.js';
+import { PostgresEventContracts } from '../../features/ingestion/adapters/postgres/event-contracts.js';
+import { PostgresEventStore } from '../../features/ingestion/adapters/postgres/event-store.js';
 import { AuthenticateApiKey } from '../../features/access/use-cases/authenticate-api-key.use-case.js';
 import {
   DeliveriesController,
