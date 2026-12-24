@@ -29,6 +29,8 @@ export function auth(key: string): { Authorization: string } {
 export interface EndpointApi {
   /** HTTP server của app Nest, để truyền cho supertest. */
   server: () => Parameters<typeof request>[0];
+  /** Pool Postgres của suite, để test dựng hoặc đọc dữ liệu mà API chưa có route. */
+  pool: () => pg.Pool;
   /** Key của app A (app chính) và app B (app khác, để kiểm API-04). */
   keyA: string;
   keyB: string;
@@ -54,6 +56,7 @@ export function useEndpointApi(): EndpointApi {
 
   const api: EndpointApi = {
     server: () => app.getHttpServer() as Parameters<typeof request>[0],
+    pool: () => pool,
     keyA: '',
     keyB: '',
     log: memoryLogger(),

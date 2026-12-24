@@ -1,7 +1,8 @@
+import type { DeliveryStatus } from '../../../core/delivery-state.js';
 import type { Id } from '../../../core/id.js';
 
-/** Trạng thái của một delivery (khớp kiểu `delivery_status` ở database). */
-export type DeliveryStatus = 'pending' | 'in_flight' | 'succeeded' | 'failed';
+/** Trạng thái delivery khai báo ở `core/delivery-state.ts`; xuất lại cho adapter và view cũ. */
+export type { DeliveryStatus };
 
 /** Một sự kiện mới sẵn sàng lưu; `id` và `createdAt` do use case sinh (DAT-22). */
 export interface NewEvent {

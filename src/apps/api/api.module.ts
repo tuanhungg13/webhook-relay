@@ -2,9 +2,17 @@ import { type DynamicModule, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import pg from 'pg';
 import { PostgresAccessStore } from '../../adapters/postgres/access-store.js';
+import { PostgresDeliveryQueryStore } from '../../adapters/postgres/delivery-query-store.js';
 import { PostgresEndpointStore } from '../../adapters/postgres/endpoint-store.js';
 import { PostgresEventStore } from '../../adapters/postgres/event-store.js';
 import { AuthenticateApiKey } from '../../features/access/use-cases/authenticate-api-key.use-case.js';
+import {
+  DeliveriesController,
+  DELIVERY_USE_CASES,
+  type DeliveryUseCases,
+} from '../../features/delivery/http/deliveries.controller.js';
+import { GetDelivery } from '../../features/delivery/use-cases/get-delivery.use-case.js';
+import { ListDeliveries } from '../../features/delivery/use-cases/list-deliveries.use-case.js';
 import { type HostCheckDeps } from '../../features/endpoints/use-cases/check-endpoint-host.js';
 import { CreateEndpoint } from '../../features/endpoints/use-cases/create-endpoint.use-case.js';
 import { DeleteEndpoint } from '../../features/endpoints/use-cases/delete-endpoint.use-case.js';
@@ -76,6 +84,7 @@ export class ApiModule {
         ReadinessController,
         EndpointsController,
         EventsController,
+        DeliveriesController,
       ],
       providers: [
         { provide: pg.Pool, useValue: options.pool },
@@ -97,6 +106,10 @@ export class ApiModule {
         {
           provide: INGESTION_USE_CASES,
           useFactory: () => ingestionUseCases(options.pool, options.ingestion),
+        },
+        {
+          provide: DELIVERY_USE_CASES,
+          useFactory: () => deliveryUseCases(options.pool),
         },
         { provide: APP_GUARD, useClass: ApiKeyGuard },
       ],
@@ -133,5 +146,14 @@ function ingestionUseCases(
     ingest: new IngestEvent(store, systemClock, config),
     get: new GetEvent(store),
     list: new ListEvents(store),
+  };
+}
+
+/** Lắp hai use case đọc delivery vào cùng một `PostgresDeliveryQueryStore`. */
+function deliveryUseCases(pool: pg.Pool): DeliveryUseCases {
+  const store = new PostgresDeliveryQueryStore(pool);
+  return {
+    get: new GetDelivery(store),
+    list: new ListDeliveries(store),
   };
 }
