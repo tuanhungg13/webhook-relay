@@ -5,6 +5,11 @@ import {
   signWebhook,
 } from '../../../core/webhook-signature.js';
 import { generateWebhookSecret } from '../../../core/webhook-secret.js';
+import type {
+  EndpointHealth,
+  EndpointTarget,
+} from '../../endpoints/contract/endpoints.contract.js';
+import type { EventContent } from '../../ingestion/contract/ingestion.contract.js';
 import type { ClaimedDelivery } from '../ports/delivery-store.port.js';
 import type {
   SendOutcome,
@@ -42,37 +47,38 @@ class FakeSender implements WebhookSender {
 
 let store: InMemoryDeliveryStore;
 let claim: ClaimedDelivery;
+/** Sự kiện mà module ingestion giả trả về; `null` = không tồn tại. */
+let event: EventContent | null;
+/** Endpoint mà module endpoints giả trả về; `null` = không tồn tại. */
+let endpoint: EndpointTarget | null;
+/** Các kết quả gửi đã báo cho module endpoints, theo thứ tự. */
+let reported: Array<Parameters<EndpointHealth['recordOutcome']>[1]>;
+/** Hàm đọc nội dung sự kiện, để kiểm có được gọi hay không. */
+const findContent = vi.fn(() => Promise.resolve(event));
 
 /** Dựng một sự kiện + endpoint + delivery `pending` rồi giành quyền nó. */
-async function seed(
-  endpoint: Partial<{
-    url: string;
-    previousSecret: string | null;
-    previousSecretExpiresAt: Date | null;
-    deletedAt: Date | null;
-    disabledAt: Date | null;
-  }> = {},
-) {
+async function seed(overrides: Partial<EndpointTarget> = {}) {
   store = new InMemoryDeliveryStore();
+  reported = [];
+  findContent.mockClear();
   const eventId = newId('event', NOW.getTime());
   const endpointId = newId('endpoint', NOW.getTime());
   const id = newId('delivery', NOW.getTime());
-  store.events.set(eventId, {
+  event = {
     id: eventId,
     type: 'order.created',
     createdAt: new Date('2026-10-08T09:59:00Z'),
     payload: { order_id: 'o1', note: 'xin chào' },
-  });
-  store.endpoints.set(endpointId, {
+  };
+  endpoint = {
     url: 'https://shop.example/hook',
     secret: SECRET,
     previousSecret: null,
     previousSecretExpiresAt: null,
     deletedAt: null,
     disabledAt: null,
-    firstFailureAt: null,
-    ...endpoint,
-  });
+    ...overrides,
+  };
   store.deliveries.set(id, {
     id,
     eventId,
@@ -97,9 +103,19 @@ async function seed(
 /** Use case với đồng hồ đứng yên ở `NOW` và `random` = 0,5 (jitter 1,0). */
 function makeDeliver(sender: WebhookSender, warn = vi.fn()) {
   return new Deliver(
-    store,
-    sender,
-    { now: () => NOW },
+    {
+      store,
+      events: { findContent },
+      endpoints: {
+        findTarget: () => Promise.resolve(endpoint),
+        recordOutcome: (_id, outcome) => {
+          reported.push(outcome);
+          return Promise.resolve();
+        },
+      },
+      sender,
+      clock: { now: () => NOW },
+    },
     {
       userAgent: USER_AGENT,
       retryDelaysMs: DELAYS,
@@ -152,6 +168,7 @@ describe('Deliver', () => {
       }),
     ]);
     expect(delivery()).toMatchObject({ status: 'succeeded', lastError: null });
+    expect(reported).toEqual([{ succeeded: true, at: NOW }]);
   });
 
   it('sends exactly the serialized body bytes that were signed (U6, SIG-01)', async () => {
@@ -160,8 +177,7 @@ describe('Deliver', () => {
 
     await makeDeliver(sender).execute(claim);
 
-    const event = [...store.events.values()][0]!;
-    expect(sender.requests[0]!.body.equals(serializeWebhookBody(event))).toBe(
+    expect(sender.requests[0]!.body.equals(serializeWebhookBody(event!))).toBe(
       true,
     );
   });
@@ -214,6 +230,7 @@ describe('Deliver', () => {
         lastError: label,
       });
       expect(delivery().lastError).not.toContain('shop.example');
+      expect(reported).toEqual([{ succeeded: false, at: NOW }]);
     },
   );
 
@@ -248,6 +265,8 @@ describe('Deliver', () => {
       expect(result).toEqual({ status: 'endpoint_gone', reason });
       expect(sender.requests).toHaveLength(0);
       expect(store.attempts).toHaveLength(0);
+      expect(findContent).not.toHaveBeenCalled();
+      expect(reported).toEqual([]);
       expect(delivery()).toMatchObject({
         status: 'failed',
         failedReason: reason,
@@ -262,17 +281,33 @@ describe('Deliver', () => {
     expect(await makeDeliver(new FakeSender()).execute(stale)).toEqual({
       status: 'lease_lost',
     });
+    expect(reported).toEqual([]);
   });
 
   it('sends to the endpoint URL current at processing time (U11, WRK-06)', async () => {
     await seed();
-    store.endpoints.values().next().value!.url = 'https://new.example/hook';
+    endpoint = { ...endpoint!, url: 'https://new.example/hook' };
     const sender = new FakeSender();
 
     await makeDeliver(sender).execute(claim);
 
     expect(sender.requests[0]!.url).toBe('https://new.example/hook');
   });
+
+  it.each(['event', 'endpoint'] as const)(
+    'throws without sending when the %s does not exist',
+    async (missing) => {
+      await seed();
+      if (missing === 'event') event = null;
+      else endpoint = null;
+      const sender = new FakeSender();
+
+      await expect(makeDeliver(sender).execute(claim)).rejects.toThrow(
+        `delivery ${claim.id} has no ${missing}`,
+      );
+      expect(sender.requests).toHaveLength(0);
+    },
+  );
 
   it('retries a failing recordAttempt and sends HTTP only once (U18)', async () => {
     await seed();

@@ -1,16 +1,17 @@
 import { randomUUID } from 'node:crypto';
+import { maxExpiredInBatch } from '../../src/core/claim-batch.js';
 import type { Id } from '../../src/core/id.js';
-import {
-  type ClaimDueInput,
-  type ClaimedDelivery,
-  type DeliveryStore,
-  type DeliveryTarget,
-  type FailForEndpointInput,
-  type GuardedWriteResult,
-  maxExpiredInBatch,
-  type NewAttempt,
-  type RecordAttemptInput,
+import type {
+  ClaimDueInput,
+  ClaimedDelivery,
+  DeliveryStore,
+  FailForEndpointInput,
+  GuardedWriteResult,
+  NewAttempt,
+  RecordAttemptInput,
 } from '../../src/features/delivery/ports/delivery-store.port.js';
+import type { TransactionStep } from '../../src/platform/transaction.js';
+import { FAKE_TX } from './fake-transaction.js';
 
 /** Dung sai lệch đồng hồ khi xét "đến hạn" (spec 07 bước 1). */
 const CLOCK_SKEW_MS = 1_000;
@@ -31,11 +32,6 @@ export interface FakeDelivery {
   updatedAt: Date;
 }
 
-/** Endpoint trong bản giả: phần worker đọc, cộng `firstFailureAt` mà worker ghi. */
-export type FakeEndpoint = DeliveryTarget['endpoint'] & {
-  firstFailureAt: Date | null;
-};
-
 /** Một attempt đã ghi trong bản giả. */
 export type FakeAttempt = NewAttempt & {
   deliveryId: Id<'delivery'>;
@@ -44,12 +40,10 @@ export type FakeAttempt = NewAttempt & {
 
 /**
  * Bản giả của `DeliveryStore` lưu trong bộ nhớ, dùng cho test không cần Postgres. Chạy qua cùng
- * bộ contract test với bản Postgres (ARCH-21). Test dựng dữ liệu bằng `events`, `endpoints`,
- * `deliveries` và đọc lại trực tiếp từ đó.
+ * bộ contract test với bản Postgres (ARCH-21). Test dựng dữ liệu bằng `deliveries` và đọc lại
+ * trực tiếp từ đó.
  */
 export class InMemoryDeliveryStore implements DeliveryStore {
-  readonly events = new Map<Id<'event'>, DeliveryTarget['event']>();
-  readonly endpoints = new Map<Id<'endpoint'>, FakeEndpoint>();
   readonly deliveries = new Map<Id<'delivery'>, FakeDelivery>();
   readonly attempts: FakeAttempt[] = [];
 
@@ -91,17 +85,6 @@ export class InMemoryDeliveryStore implements DeliveryStore {
     );
   }
 
-  /** Trả bản sao sự kiện + endpoint; thiếu thì ném lỗi như bản Postgres. */
-  loadTarget(claim: ClaimedDelivery): Promise<DeliveryTarget> {
-    const event = this.events.get(claim.eventId);
-    const endpoint = this.endpoints.get(claim.endpointId);
-    if (!event || !endpoint) {
-      return Promise.reject(new Error(`delivery ${claim.id} has no target`));
-    }
-    const { firstFailureAt: _ignored, ...current } = endpoint;
-    return Promise.resolve(structuredClone({ event, endpoint: current }));
-  }
-
   /** Kết thúc `failed` nếu còn giữ quyền; không đụng attempt, `attemptCount`, `lastError`. */
   failForEndpoint(
     claim: ClaimedDelivery,
@@ -119,13 +102,18 @@ export class InMemoryDeliveryStore implements DeliveryStore {
     return Promise.resolve('done');
   }
 
-  /** Ghi attempt + cập nhật delivery + `firstFailureAt`, chỉ khi còn giữ quyền. */
-  recordAttempt(
+  /**
+   * Ghi attempt + cập nhật delivery + `onRecorded`, chỉ khi còn giữ quyền. Bộ nhớ không hủy được,
+   * nên `onRecorded` chạy TRƯỚC khi ghi: nó ném lỗi thì chưa có gì được lưu.
+   */
+  async recordAttempt(
     claim: ClaimedDelivery,
     input: RecordAttemptInput,
+    onRecorded: TransactionStep,
   ): Promise<GuardedWriteResult> {
     const delivery = this.leased(claim);
-    if (!delivery) return Promise.resolve('lease_lost');
+    if (!delivery) return 'lease_lost';
+    await onRecorded(FAKE_TX);
     const { attempt, decision, lastError, now } = input;
     const history = this.attempts.filter((a) => a.deliveryId === delivery.id);
     this.attempts.push({
@@ -147,14 +135,7 @@ export class InMemoryDeliveryStore implements DeliveryStore {
       gateBlockedCount: 0,
       updatedAt: now,
     });
-    const endpoint = this.endpoints.get(delivery.endpointId);
-    if (endpoint) {
-      endpoint.firstFailureAt =
-        decision.status === 'succeeded'
-          ? null
-          : (endpoint.firstFailureAt ?? now);
-    }
-    return Promise.resolve('done');
+    return 'done';
   }
 
   /** Delivery còn `in_flight` với đúng mã của `claim`, hoặc `undefined` nếu đã mất quyền. */

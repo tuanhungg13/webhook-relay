@@ -53,36 +53,36 @@ export type DeliveryScope =
   | { endpointId: Id<'endpoint'>; eventId?: Id<'event'> }
   | { endpointId?: Id<'endpoint'>; eventId: Id<'event'> };
 
-/** Điều kiện lấy danh sách delivery: phạm vi, lọc thêm (phép AND), cursor và số phần tử. */
-export type DeliveryListQuery = DeliveryScope & {
+/** Phần lọc thêm, ghép với phạm vi bằng phép AND. */
+export interface DeliveryFilter {
   status?: DeliveryStatus;
   failedReason?: DeliveryFailedReason;
-  afterId?: Id<'delivery'>;
-  limit: number;
-};
+}
+
+/** Vị trí của delivery cuối trang trước: lấy tiếp các delivery cũ hơn (thời gian tạo, ID) này. */
+export type DeliveryPosition = Pick<DeliverySummary, 'id' | 'createdAt'>;
+
+/** Điều kiện lấy danh sách delivery: phạm vi, lọc thêm, vị trí bắt đầu và số phần tử. */
+export type DeliveryListQuery = DeliveryScope &
+  DeliveryFilter & { after?: DeliveryPosition; limit: number };
 
 /**
  * Port đọc delivery cho App. Bản thật: `PostgresDeliveryQueryStore`.
  *
  * Tách khỏi `DeliveryStore` của worker: hai tiến trình dùng hai việc khác nhau, worker không cần
- * hàm đọc cho App. Mọi hàm nhận `appId` và chỉ thấy delivery thuộc endpoint của app đó: không
- * tồn tại hay của app khác cho cùng một kết quả (API-04). Delivery của endpoint đã xóa mềm vẫn
- * đọc được, để tra lịch sử (spec 04).
+ * hàm đọc cho App.
+ *
+ * CẨN THẬN: bảng `deliveries` không biết delivery thuộc app nào, nên các hàm ở đây KHÔNG kiểm
+ * app. Use case gọi chúng PHẢI hỏi `EndpointOwnership` / `EventOwnership` trước khi trả dữ liệu ra
+ * ngoài (API-04, ARCH-18).
  */
 export interface DeliveryQueryStore {
-  /** Đọc một delivery kèm attempt; không có hoặc của app khác → null. */
-  findById(
-    appId: Id<'app'>,
-    id: Id<'delivery'>,
-  ): Promise<DeliveryDetail | null>;
+  /** Đọc một delivery, chưa kèm attempt; không có → null. */
+  findById(id: Id<'delivery'>): Promise<DeliverySummary | null>;
 
-  /**
-   * Danh sách mới nhất trước (thời gian tạo giảm dần, ID giảm dần).
-   * - `endpointId` / `eventId` không thuộc app → `[]`, giống hệt phạm vi chưa có delivery nào.
-   * - `afterId` không phải delivery của app → `'invalid_cursor'` (API-04).
-   */
-  list(
-    appId: Id<'app'>,
-    query: DeliveryListQuery,
-  ): Promise<DeliverySummary[] | 'invalid_cursor'>;
+  /** Các attempt của delivery, cũ nhất trước (theo `attemptNumber`); chưa có thì `[]`. */
+  listAttempts(id: Id<'delivery'>): Promise<AttemptRecord[]>;
+
+  /** Danh sách mới nhất trước (thời gian tạo giảm dần, ID giảm dần). */
+  list(query: DeliveryListQuery): Promise<DeliverySummary[]>;
 }

@@ -5,10 +5,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import pg from 'pg';
 import { DnsHostResolver } from '../../src/adapters/http-sender/dns-host-resolver.js';
 import { SafeHttpSender } from '../../src/adapters/http-sender/safe-http-sender.js';
-import { PostgresAccessStore } from '../../src/adapters/postgres/access-store.js';
-import { PostgresDeliveryStore } from '../../src/adapters/postgres/delivery-store.js';
-import { PostgresEndpointStore } from '../../src/adapters/postgres/endpoint-store.js';
-import { PostgresEventStore } from '../../src/adapters/postgres/event-store.js';
+import { PostgresAccessStore } from '../../src/adapters/postgres/access/access-store.js';
+import { PostgresDeliveryStore } from '../../src/adapters/postgres/delivery/delivery-store.js';
+import { PostgresPendingDeliveryStore } from '../../src/adapters/postgres/delivery/pending-delivery-store.js';
+import { PostgresEndpointContracts } from '../../src/adapters/postgres/endpoints/endpoint-contracts.js';
+import { PostgresEndpointStore } from '../../src/adapters/postgres/endpoints/endpoint-store.js';
+import { PostgresEventContracts } from '../../src/adapters/postgres/ingestion/event-contracts.js';
+import { PostgresEventStore } from '../../src/adapters/postgres/ingestion/event-store.js';
 import { runMigrations } from '../../src/adapters/postgres/migrator.js';
 import { DeliveryLoop } from '../../src/apps/worker/delivery-loop.js';
 import { type Id, idToUuid } from '../../src/core/id.js';
@@ -17,6 +20,7 @@ import { generateWebhookSecret } from '../../src/core/webhook-secret.js';
 import { signWebhook } from '../../src/core/webhook-signature.js';
 import { CreateApp } from '../../src/features/access/use-cases/create-app.use-case.js';
 import { Deliver } from '../../src/features/delivery/use-cases/deliver.use-case.js';
+import { FanOutEvent } from '../../src/features/delivery/use-cases/fan-out-event.use-case.js';
 import { systemClock } from '../../src/platform/clock.js';
 import { createLogger } from '../../src/platform/logger.js';
 import { buildEndpoint } from '../contract/endpoint-store.contract.js';
@@ -80,7 +84,7 @@ async function serve(respond: (n: number, res: http.ServerResponse) => void) {
   };
 }
 
-/** Tạo app + endpoint trỏ `url`, rồi nhận một sự kiện qua `ingest` thật; trả ID delivery. */
+/** Tạo app + endpoint trỏ `url`, rồi nhận một sự kiện qua `ingest` + fan-out thật; trả ID delivery. */
 async function ingestFor(url: string) {
   const { appId } = await new CreateApp(
     new PostgresAccessStore(pool),
@@ -89,7 +93,14 @@ async function ingestFor(url: string) {
   const endpoint = buildEndpoint(appId, { url, secret: SECRET });
   await new PostgresEndpointStore(pool).insertWithinLimit(endpoint, 100);
   const event = buildEvent(appId, { createdAt: new Date() });
-  await new PostgresEventStore(pool).ingest({ event, idempotency: null });
+  const fanOut = new FanOutEvent(
+    new PostgresEndpointContracts(pool),
+    new PostgresPendingDeliveryStore(),
+  );
+  await new PostgresEventStore(pool).ingest(
+    { event, idempotency: null },
+    (tx) => fanOut.onEventAccepted(event, tx),
+  );
   const { rows } = await pool.query<{ id: string }>(
     'SELECT id FROM deliveries WHERE event_id = $1',
     [idToUuid(event.id)],
@@ -113,11 +124,16 @@ function startWorker(retryDelaysMs: number[]) {
   const loop = new DeliveryLoop(
     {
       store,
-      deliver: new Deliver(store, sender, systemClock, {
-        userAgent: 'WebhookRelay/test',
-        retryDelaysMs,
-        logger,
-      }),
+      deliver: new Deliver(
+        {
+          store,
+          events: new PostgresEventContracts(pool),
+          endpoints: new PostgresEndpointContracts(pool),
+          sender,
+          clock: systemClock,
+        },
+        { userAgent: 'WebhookRelay/test', retryDelaysMs, logger },
+      ),
       clock: systemClock,
       logger,
     },

@@ -1,29 +1,22 @@
 import { type Id, newId } from '../../src/core/id.js';
 import type {
+  EventContents,
+  EventOwnership,
+} from '../../src/features/ingestion/contract/ingestion.contract.js';
+import type {
   EventStore,
   IdempotencyClaim,
   NewEvent,
 } from '../../src/features/ingestion/ports/event-store.port.js';
 
-/** Endpoint test cần dựng để thử fan-out. */
-export interface EndpointSeed {
-  customerId: string;
-  eventTypes: string[];
-  deleted?: boolean;
-  disabled?: boolean;
-}
-
 /**
- * Bản `EventStore` cần kiểm, kèm hàm tạo app và hàm dựng endpoint (bản Postgres cần dòng thật
- * vì khóa ngoại; bản giả chỉ ghi nhớ) và hàm dọn dẹp nếu có.
+ * Bản `EventStore` và contract của module ingestion cần kiểm (cùng nhìn một dữ liệu), kèm hàm tạo
+ * app (bản Postgres cần dòng thật vì khóa ngoại) và hàm dọn dẹp nếu có.
  */
 export interface EventStoreHarness {
   store: EventStore;
+  contracts: EventContents & EventOwnership;
   createApp: () => Promise<Id<'app'>>;
-  addEndpoint: (
-    appId: Id<'app'>,
-    seed: EndpointSeed,
-  ) => Promise<Id<'endpoint'>>;
   cleanup?: () => Promise<void>;
 }
 
@@ -31,6 +24,9 @@ export interface EventStoreHarness {
 export const BASE_TIME = Date.parse('2026-10-07T10:00:00Z');
 /** Thời hạn khóa idempotency dùng trong test: 24 giờ như mặc định. */
 export const TTL_MS = 24 * 3_600_000;
+
+/** Việc kèm theo rỗng, cho các ca không quan tâm tới bước sau khi lưu sự kiện. */
+export const noStep = () => Promise.resolve();
 
 /** Dựng một sự kiện cho `appId`, tạo ở giây thứ `second` sau giờ gốc. */
 export function buildEvent(
@@ -99,9 +95,8 @@ export function describeEventStoreContract(
         },
       });
 
-      expect(await store.ingest({ event, idempotency: null })).toEqual({
+      expect(await store.ingest({ event, idempotency: null }, noStep)).toEqual({
         status: 'created',
-        deliveryCount: 0,
       });
       expect(await store.findById(appId, event.id)).toEqual({
         id: event.id,
@@ -109,88 +104,39 @@ export function describeEventStoreContract(
         type: 'order.created',
         createdAt: event.createdAt,
         payload: event.payload,
-        deliveries: [],
       });
-    });
-
-    it('EC2: fans out to exactly the active endpoints of the customer that want the type', async () => {
-      const match1 = await harness.addEndpoint(appId, {
-        customerId: 'cus_1',
-        eventTypes: ['order.created', 'order.paid'],
-      });
-      const match2 = await harness.addEndpoint(appId, {
-        customerId: 'cus_1',
-        eventTypes: ['order.created'],
-      });
-      await harness.addEndpoint(appId, {
-        customerId: 'cus_1',
-        eventTypes: ['order.paid'],
-      });
-      await harness.addEndpoint(appId, {
-        customerId: 'cus_1',
-        eventTypes: ['order.created'],
-        deleted: true,
-      });
-      await harness.addEndpoint(appId, {
-        customerId: 'cus_1',
-        eventTypes: ['order.created'],
-        disabled: true,
-      });
-      await harness.addEndpoint(appId, {
-        customerId: 'cus_2',
-        eventTypes: ['order.created'],
-      });
-      await harness.addEndpoint(otherAppId, {
-        customerId: 'cus_1',
-        eventTypes: ['order.created'],
-      });
-      const event = buildEvent(appId);
-
-      expect(await store.ingest({ event, idempotency: null })).toEqual({
-        status: 'created',
-        deliveryCount: 2,
-      });
-      const detail = await store.findById(appId, event.id);
-      expect(detail?.deliveries.map((d) => d.endpointId).sort()).toEqual(
-        [match1, match2].sort(),
-      );
-      for (const delivery of detail?.deliveries ?? []) {
-        expect(delivery).toMatchObject({ status: 'pending', attemptCount: 0 });
-        expect(delivery.id).toMatch(/^del_/);
-      }
     });
 
     it('EC3: same key and hash → duplicate of the first event, nothing written; other hash → conflict', async () => {
-      await harness.addEndpoint(appId, {
-        customerId: 'cus_1',
-        eventTypes: ['order.created'],
-      });
       const first = buildEvent(appId);
       const claim = buildClaim('k1', 'hash-a', first.createdAt);
-      await store.ingest({ event: first, idempotency: claim });
+      await store.ingest({ event: first, idempotency: claim }, noStep);
 
       const retry = buildEvent(appId, { second: 5 });
       expect(
-        await store.ingest({
-          event: retry,
-          idempotency: buildClaim('k1', 'hash-a', retry.createdAt),
-        }),
+        await store.ingest(
+          {
+            event: retry,
+            idempotency: buildClaim('k1', 'hash-a', retry.createdAt),
+          },
+          noStep,
+        ),
       ).toEqual({
         status: 'duplicate',
         eventId: first.id,
         createdAt: first.createdAt,
       });
       expect(
-        await store.ingest({
-          event: buildEvent(appId, { second: 6 }),
-          idempotency: buildClaim('k1', 'hash-b', retry.createdAt),
-        }),
+        await store.ingest(
+          {
+            event: buildEvent(appId, { second: 6 }),
+            idempotency: buildClaim('k1', 'hash-b', retry.createdAt),
+          },
+          noStep,
+        ),
       ).toEqual({ status: 'conflict' });
 
       expect(await store.findById(appId, retry.id)).toBeNull();
-      expect((await store.findById(appId, first.id))?.deliveries).toHaveLength(
-        1,
-      );
       expect(
         await store.list(appId, { customerId: 'cus_1', limit: 10 }),
       ).toHaveLength(1);
@@ -200,40 +146,87 @@ export function describeEventStoreContract(
       const mine = buildEvent(appId);
       const theirs = buildEvent(otherAppId);
       const hash = 'hash-a';
-      await store.ingest({
-        event: mine,
-        idempotency: buildClaim('k1', hash, mine.createdAt),
-      });
+      await store.ingest(
+        {
+          event: mine,
+          idempotency: buildClaim('k1', hash, mine.createdAt),
+        },
+        noStep,
+      );
       expect(
-        await store.ingest({
-          event: theirs,
-          idempotency: buildClaim('k1', hash, theirs.createdAt),
-        }),
+        await store.ingest(
+          {
+            event: theirs,
+            idempotency: buildClaim('k1', hash, theirs.createdAt),
+          },
+          noStep,
+        ),
       ).toMatchObject({ status: 'created' });
+    });
+
+    it('EC2: onCreated runs once per new event, never for a duplicate or a conflict', async () => {
+      const step = vi.fn(noStep);
+      const event = buildEvent(appId);
+      const ingest = (hash: string) =>
+        store.ingest(
+          { event, idempotency: buildClaim('k1', hash, event.createdAt) },
+          step,
+        );
+
+      expect((await ingest('hash-a')).status).toBe('created');
+      expect((await ingest('hash-a')).status).toBe('duplicate');
+      expect((await ingest('hash-b')).status).toBe('conflict');
+      expect(step).toHaveBeenCalledTimes(1);
+    });
+
+    it('EC2b: a failing onCreated cancels the event and frees the key (ING-02)', async () => {
+      const event = buildEvent(appId);
+      const idempotency = buildClaim('k1', 'hash-a', event.createdAt);
+
+      await expect(
+        store.ingest({ event, idempotency }, () =>
+          Promise.reject(new Error('fan-out failed')),
+        ),
+      ).rejects.toThrow('fan-out failed');
+
+      expect(await store.findById(appId, event.id)).toBeNull();
+      const retry = buildEvent(appId, { second: 1 });
+      expect(await store.ingest({ event: retry, idempotency }, noStep)).toEqual(
+        { status: 'created' },
+      );
     });
 
     it('EC4: an expired key creates a new event, and the very next retry is a duplicate of it', async () => {
       const first = buildEvent(appId);
-      await store.ingest({
-        event: first,
-        idempotency: buildClaim('k1', 'hash-a', first.createdAt),
-      });
+      await store.ingest(
+        {
+          event: first,
+          idempotency: buildClaim('k1', 'hash-a', first.createdAt),
+        },
+        noStep,
+      );
 
       const afterExpiry = buildEvent(appId, { second: 25 * 3600 });
       expect(
-        await store.ingest({
-          event: afterExpiry,
-          idempotency: buildClaim('k1', 'hash-a', afterExpiry.createdAt),
-        }),
+        await store.ingest(
+          {
+            event: afterExpiry,
+            idempotency: buildClaim('k1', 'hash-a', afterExpiry.createdAt),
+          },
+          noStep,
+        ),
       ).toMatchObject({ status: 'created' });
 
       // Hồi quy: quên đặt lại created_at của khóa thì lần này lại tạo sự kiện thứ ba.
       const retry = buildEvent(appId, { second: 25 * 3600 + 1 });
       expect(
-        await store.ingest({
-          event: retry,
-          idempotency: buildClaim('k1', 'hash-a', retry.createdAt),
-        }),
+        await store.ingest(
+          {
+            event: retry,
+            idempotency: buildClaim('k1', 'hash-a', retry.createdAt),
+          },
+          noStep,
+        ),
       ).toEqual({
         status: 'duplicate',
         eventId: afterExpiry.id,
@@ -249,7 +242,7 @@ export function describeEventStoreContract(
         buildEvent(appId, { second: 4, customerId: 'cus_2' }),
       ];
       for (const event of events) {
-        await store.ingest({ event, idempotency: null });
+        await store.ingest({ event, idempotency: null }, noStep);
       }
       const [e1, e2, e3, e4] = events as [
         NewEvent,
@@ -300,6 +293,35 @@ export function describeEventStoreContract(
           'invalid_cursor',
         );
       }
+    });
+
+    it('MC5: findContent returns what a webhook needs; an unknown event gives null', async () => {
+      const event = buildEvent(appId, { payload: { a: [1, 'é', null] } });
+      await store.ingest({ event, idempotency: null }, noStep);
+
+      expect(await harness.contracts.findContent(event.id)).toEqual({
+        id: event.id,
+        type: event.type,
+        createdAt: event.createdAt,
+        payload: event.payload,
+      });
+      expect(
+        await harness.contracts.findContent(newId('event', BASE_TIME)),
+      ).toBeNull();
+    });
+
+    it('MC6: eventBelongsToApp is true only for the owning app (API-04)', async () => {
+      const event = buildEvent(appId);
+      await store.ingest({ event, idempotency: null }, noStep);
+      const { contracts } = harness;
+
+      expect(await contracts.eventBelongsToApp(appId, event.id)).toBe(true);
+      expect(await contracts.eventBelongsToApp(otherAppId, event.id)).toBe(
+        false,
+      );
+      expect(
+        await contracts.eventBelongsToApp(appId, newId('event', BASE_TIME)),
+      ).toBe(false);
     });
   });
 }

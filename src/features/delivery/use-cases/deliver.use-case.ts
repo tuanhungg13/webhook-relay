@@ -12,9 +12,17 @@ import {
 import type { Clock } from '../../../platform/clock.js';
 import { errorFields, type Logger } from '../../../platform/logger.js';
 import type {
+  EndpointHealth,
+  EndpointTarget,
+  EndpointTargets,
+} from '../../endpoints/contract/endpoints.contract.js';
+import type {
+  EventContent,
+  EventContents,
+} from '../../ingestion/contract/ingestion.contract.js';
+import type {
   ClaimedDelivery,
   DeliveryStore,
-  DeliveryTarget,
   EndpointGoneReason,
   GuardedWriteResult,
   NewAttempt,
@@ -47,6 +55,18 @@ export type DeliverResult =
   | { status: 'lease_lost' };
 
 /**
+ * Thứ `Deliver` cần để làm việc. `events` và `endpoints` là contract của module khác: use case hỏi
+ * qua đó chứ không đọc bảng của họ (ARCH-16).
+ */
+export interface DeliverDeps {
+  store: DeliveryStore;
+  events: EventContents;
+  endpoints: EndpointTargets & EndpointHealth;
+  sender: WebhookSender;
+  clock: Clock;
+}
+
+/**
  * Tùy chọn của `Deliver`: `User-Agent`, lịch retry, logger để báo lần ghi kết quả bị lỗi;
  * `random` (mặc định `Math.random`) chỉ để test cố định jitter.
  */
@@ -60,40 +80,44 @@ export interface DeliverOptions {
 /**
  * Use case: xử lý một delivery worker đã giành quyền (spec 07, bước 2, 4, 5).
  *
- * Ba thao tác DB (nạp, rồi ghi kết quả) tách rời, không giữ kết nối khi gửi HTTP (WRK-12).
+ * Các thao tác DB (nạp, rồi ghi kết quả) tách rời, không giữ kết nối khi gửi HTTP (WRK-12).
  * Không ném lỗi với kết quả bình thường; chỉ ném lỗi lạ (dữ liệu hỏng, secret sai dạng, DB lỗi
  * kéo dài) để vòng lặp log `error` và delivery được lấy lại sau khi hết lease (WRK-11).
  */
 export class Deliver {
   constructor(
-    private readonly store: DeliveryStore,
-    private readonly sender: WebhookSender,
-    private readonly clock: Clock,
+    private readonly deps: DeliverDeps,
     private readonly options: DeliverOptions,
   ) {}
 
   /** Nạp → (endpoint xóa/tắt thì kết thúc) → ký, gửi → ghi attempt và trạng thái mới. */
   async execute(claim: ClaimedDelivery): Promise<DeliverResult> {
-    // 1. Nạp sự kiện + endpoint HIỆN TẠI (WRK-06)
-    const target = await this.store.loadTarget(claim);
-    const goneReason = endpointGoneReason(target.endpoint);
+    const { store, events, endpoints, sender, clock } = this.deps;
+    // 1. Nạp endpoint HIỆN TẠI (WRK-06); còn hoạt động mới nạp payload của sự kiện
+    const endpoint = await endpoints.findTarget(claim.endpointId);
+    if (!endpoint) throw new Error(`delivery ${claim.id} has no endpoint`);
+    const goneReason = endpointGoneReason(endpoint);
     if (goneReason) {
-      const written = await this.store.failForEndpoint(claim, {
+      const written = await store.failForEndpoint(claim, {
         reason: goneReason,
-        now: this.clock.now(),
+        now: clock.now(),
       });
       return written === 'done'
         ? { status: 'endpoint_gone', reason: goneReason }
         : { status: 'lease_lost' };
     }
+    const event = await events.findContent(claim.eventId);
+    if (!event) throw new Error(`delivery ${claim.id} has no event`);
     // 2. Ký ngay trước khi gửi rồi gửi; đo thời lượng bằng đồng hồ đơn điệu
-    const sentAt = this.clock.now();
+    const sentAt = clock.now();
     const startedMs = performance.now();
-    const outcome = await this.sender.send(this.buildRequest(target, sentAt));
+    const outcome = await sender.send(
+      this.buildRequest(event, endpoint, sentAt),
+    );
     const durationMs = Math.round(performance.now() - startedMs);
     // 3. Quyết định trạng thái mới rồi ghi kết quả có điều kiện mã giữ quyền
     const attemptCount = claim.attemptCount + 1;
-    const now = this.clock.now();
+    const now = clock.now();
     const decision = decideAfterAttempt({
       succeeded: outcome.status === 'ok',
       attemptCount,
@@ -115,16 +139,20 @@ export class Deliver {
    * Dựng request: body serialize một lần, ký đúng các byte đó (SIG-01) bằng secret hiện tại và
    * secret cũ còn hạn (SEC-22); `webhook-id` là ID sự kiện.
    */
-  private buildRequest(target: DeliveryTarget, sentAt: Date) {
-    const body = serializeWebhookBody(target.event);
+  private buildRequest(
+    event: EventContent,
+    endpoint: EndpointTarget,
+    sentAt: Date,
+  ) {
+    const body = serializeWebhookBody(event);
     const signature = signWebhook({
-      webhookId: target.event.id,
+      webhookId: event.id,
       sentAt,
       body,
-      secrets: signingSecrets(target.endpoint, sentAt),
+      secrets: signingSecrets(endpoint, sentAt),
     });
     return {
-      url: target.endpoint.url,
+      url: endpoint.url,
       body,
       headers: {
         ...signature,
@@ -148,7 +176,7 @@ export class Deliver {
   ): Promise<GuardedWriteResult> {
     for (const [index, delayMs] of RECORD_RETRY_DELAYS_MS.entries()) {
       try {
-        return await this.store.recordAttempt(claim, input);
+        return await this.recordOnce(claim, input);
       } catch (error) {
         this.options.logger.warn(
           { delivery_id: claim.id, try: index + 1, error: errorFields(error) },
@@ -157,13 +185,30 @@ export class Deliver {
         await sleep(delayMs);
       }
     }
-    return this.store.recordAttempt(claim, input);
+    return this.recordOnce(claim, input);
+  }
+
+  /**
+   * Ghi attempt, trạng thái delivery và báo kết quả cho endpoint (`first_failure_at`, RTY-10) trong
+   * cùng một transaction: không bao giờ có attempt đã ghi mà endpoint chưa biết, hay ngược lại.
+   */
+  private recordOnce(
+    claim: ClaimedDelivery,
+    input: RecordAttemptInput,
+  ): Promise<GuardedWriteResult> {
+    const outcome = {
+      succeeded: input.decision.status === 'succeeded',
+      at: input.now,
+    };
+    return this.deps.store.recordAttempt(claim, input, (tx) =>
+      this.deps.endpoints.recordOutcome(claim.endpointId, outcome, tx),
+    );
   }
 }
 
 /** Lý do kết thúc delivery nếu endpoint đã xóa hoặc đang vô hiệu hóa; `null` nếu còn hoạt động. */
 function endpointGoneReason(
-  endpoint: DeliveryTarget['endpoint'],
+  endpoint: EndpointTarget,
 ): EndpointGoneReason | null {
   if (endpoint.deletedAt) return 'endpoint_deleted';
   if (endpoint.disabledAt) return 'endpoint_disabled';

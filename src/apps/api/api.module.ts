@@ -1,16 +1,20 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import pg from 'pg';
-import { PostgresAccessStore } from '../../adapters/postgres/access-store.js';
-import { PostgresDeliveryQueryStore } from '../../adapters/postgres/delivery-query-store.js';
-import { PostgresEndpointStore } from '../../adapters/postgres/endpoint-store.js';
-import { PostgresEventStore } from '../../adapters/postgres/event-store.js';
+import { PostgresAccessStore } from '../../adapters/postgres/access/access-store.js';
+import { PostgresDeliveryQueryStore } from '../../adapters/postgres/delivery/delivery-query-store.js';
+import { PostgresPendingDeliveryStore } from '../../adapters/postgres/delivery/pending-delivery-store.js';
+import { PostgresEndpointContracts } from '../../adapters/postgres/endpoints/endpoint-contracts.js';
+import { PostgresEndpointStore } from '../../adapters/postgres/endpoints/endpoint-store.js';
+import { PostgresEventContracts } from '../../adapters/postgres/ingestion/event-contracts.js';
+import { PostgresEventStore } from '../../adapters/postgres/ingestion/event-store.js';
 import { AuthenticateApiKey } from '../../features/access/use-cases/authenticate-api-key.use-case.js';
 import {
   DeliveriesController,
   DELIVERY_USE_CASES,
   type DeliveryUseCases,
 } from '../../features/delivery/http/deliveries.controller.js';
+import { FanOutEvent } from '../../features/delivery/use-cases/fan-out-event.use-case.js';
 import { GetDelivery } from '../../features/delivery/use-cases/get-delivery.use-case.js';
 import { ListDeliveries } from '../../features/delivery/use-cases/list-deliveries.use-case.js';
 import { type HostCheckDeps } from '../../features/endpoints/use-cases/check-endpoint-host.js';
@@ -136,24 +140,41 @@ function endpointUseCases(
   };
 }
 
-/** Lắp ba use case sự kiện vào cùng một `PostgresEventStore` và đồng hồ thật. */
+/**
+ * Lắp ba use case sự kiện vào cùng một `PostgresEventStore` và đồng hồ thật. Hai phần của module
+ * delivery được cắm vào qua contract của ingestion: tạo delivery khi nhận sự kiện (`FanOutEvent`)
+ * và đọc delivery tóm tắt khi xem sự kiện.
+ */
 function ingestionUseCases(
   pool: pg.Pool,
   config: IngestionConfig,
 ): IngestionUseCases {
   const store = new PostgresEventStore(pool);
   return {
-    ingest: new IngestEvent(store, systemClock, config),
-    get: new GetEvent(store),
+    ingest: new IngestEvent(
+      store,
+      systemClock,
+      config,
+      new FanOutEvent(
+        new PostgresEndpointContracts(pool),
+        new PostgresPendingDeliveryStore(),
+      ),
+    ),
+    get: new GetEvent(store, new PostgresDeliveryQueryStore(pool)),
     list: new ListEvents(store),
   };
 }
 
-/** Lắp hai use case đọc delivery vào cùng một `PostgresDeliveryQueryStore`. */
+/** Lắp hai use case đọc delivery; quyền xem hỏi qua contract của endpoints và ingestion. */
 function deliveryUseCases(pool: pg.Pool): DeliveryUseCases {
   const store = new PostgresDeliveryQueryStore(pool);
+  const endpoints = new PostgresEndpointContracts(pool);
   return {
-    get: new GetDelivery(store),
-    list: new ListDeliveries(store),
+    get: new GetDelivery(store, endpoints),
+    list: new ListDeliveries(
+      store,
+      endpoints,
+      new PostgresEventContracts(pool),
+    ),
   };
 }

@@ -1,7 +1,12 @@
 import { newId } from '../../../core/id.js';
 import { InMemoryEventStore } from '../../../../test/fakes/in-memory-event-store.js';
+import type { AcceptedEvent } from '../contract/ingestion.contract.js';
+import { GetEvent } from './get-event.use-case.js';
 import { IngestEvent } from './ingest-event.use-case.js';
 import { ListEvents } from './list-events.use-case.js';
+
+/** Bên xử lý tiếp không làm gì, cho các ca chỉ quan tâm tới việc lưu sự kiện. */
+const ignoreAccepted = { onEventAccepted: () => Promise.resolve() };
 
 describe('IngestEvent', () => {
   const HOUR_MS = 3_600_000;
@@ -15,19 +20,29 @@ describe('IngestEvent', () => {
     idempotencyKey: 'k1',
   };
 
-  /** Use case với đồng hồ chỉnh tay được (`clock.at`) trên store giả rỗng. */
+  /**
+   * Use case với đồng hồ chỉnh tay được (`advance`) trên store giả rỗng; `accepted` ghi lại các sự
+   * kiện đã giao cho bên xử lý tiếp.
+   */
   function setup() {
     const store = new InMemoryEventStore();
+    const accepted: AcceptedEvent[] = [];
     const clock = { current: new Date('2026-10-07T10:00:00Z') };
     const useCase = new IngestEvent(
       store,
       { now: () => clock.current },
       { idempotencyTtlMs: TTL_MS },
+      {
+        onEventAccepted: (event) => {
+          accepted.push(event);
+          return Promise.resolve();
+        },
+      },
     );
     const advance = (ms: number) => {
       clock.current = new Date(clock.current.getTime() + ms);
     };
-    return { store, useCase, advance, clock };
+    return { store, useCase, advance, clock, accepted };
   }
 
   it('creates an event with an evt_ ID and the clock time', async () => {
@@ -40,6 +55,23 @@ describe('IngestEvent', () => {
     expect((await store.findById(appId, result.id))?.payload).toEqual(
       input.payload,
     );
+  });
+
+  it('hands each new event to the accepted handler once, not its retries', async () => {
+    const { useCase, accepted } = setup();
+    const first = await useCase.execute(input);
+    await useCase.execute(input);
+
+    if (first.status !== 'created') throw new Error(first.status);
+    expect(accepted).toEqual([
+      expect.objectContaining({
+        id: first.id,
+        appId,
+        customerId: 'cus_1',
+        type: 'order.created',
+        createdAt: first.createdAt,
+      }),
+    ]);
   });
 
   it('returns the first event for a retry with the same key and content', async () => {
@@ -112,6 +144,7 @@ describe('ListEvents', () => {
           new Date(Date.parse('2026-10-07T10:00:00Z') + 1000 * second++),
       },
       { idempotencyTtlMs: 1000 },
+      ignoreAccepted,
     );
     for (let i = 0; i < 3; i++) {
       await ingest.execute({
@@ -147,5 +180,42 @@ describe('ListEvents', () => {
       limit: 10,
     });
     expect(result).toEqual({ status: 'invalid_cursor' });
+  });
+});
+
+describe('GetEvent', () => {
+  const appId = newId('app', Date.now());
+
+  it('adds the deliveries of the event, and never asks for them on behalf of another app', async () => {
+    const store = new InMemoryEventStore();
+    const ingested = await new IngestEvent(
+      store,
+      { now: () => new Date('2026-10-07T10:00:00Z') },
+      { idempotencyTtlMs: 1000 },
+      ignoreAccepted,
+    ).execute({ appId, customerId: 'cus_1', type: 'a.b', payload: { x: 1 } });
+    if (ingested.status !== 'created') throw new Error(ingested.status);
+    const delivery = {
+      id: newId('delivery', Date.now()),
+      endpointId: newId('endpoint', Date.now()),
+      status: 'pending' as const,
+      attemptCount: 0,
+    };
+    const listByEvent = vi.fn(() => Promise.resolve([delivery]));
+    const useCase = new GetEvent(store, { listByEvent });
+
+    expect(
+      await useCase.execute({
+        appId: newId('app', Date.now()),
+        id: ingested.id,
+      }),
+    ).toEqual({ status: 'not_found' });
+    expect(listByEvent).not.toHaveBeenCalled();
+
+    expect(await useCase.execute({ appId, id: ingested.id })).toMatchObject({
+      status: 'found',
+      event: { id: ingested.id, payload: { x: 1 }, deliveries: [delivery] },
+    });
+    expect(listByEvent).toHaveBeenCalledWith(ingested.id);
   });
 });

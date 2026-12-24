@@ -1,17 +1,16 @@
 import type pg from 'pg';
-import { type Id, idFromUuid, idToUuid, newId } from '../../core/id.js';
+import { type Id, idFromUuid, idToUuid } from '../../../core/id.js';
 import type {
-  DeliveryStatus,
-  DeliverySummary,
-  EventDetail,
   EventListQuery,
+  EventRecord,
   EventStore,
   EventSummary,
   IdempotencyClaim,
   IngestOutcome,
   NewEvent,
-} from '../../features/ingestion/ports/event-store.port.js';
-import { withTransaction } from './transaction.js';
+} from '../../../features/ingestion/ports/event-store.port.js';
+import type { TransactionStep } from '../../../platform/transaction.js';
+import { toTransaction, withTransaction } from '../transaction.js';
 
 /** Một dòng `events` (không payload) như `pg` trả về. */
 interface EventRow {
@@ -26,14 +25,6 @@ interface EventDetailRow extends EventRow {
   payload: unknown;
 }
 
-/** Một dòng `deliveries` rút gọn. */
-interface DeliveryRow {
-  id: string;
-  endpoint_id: string;
-  status: DeliveryStatus;
-  attempt_count: number;
-}
-
 /** Khóa idempotency đã có cùng sự kiện nó trỏ tới. */
 interface ExistingKeyRow {
   request_hash: Buffer;
@@ -42,22 +33,22 @@ interface ExistingKeyRow {
 }
 
 /**
- * Hiện thực port `EventStore` bằng Postgres (bảng `events`, `idempotency_keys`, `deliveries`).
+ * Hiện thực port `EventStore` bằng Postgres (bảng `events`, `idempotency_keys`).
  * TypeID đổi sang UUID ở đây (DAT-03); giá trị truyền qua tham số `$n` để chống SQL injection.
  */
 export class PostgresEventStore implements EventStore {
   constructor(private readonly pool: pg.Pool) {}
 
   /**
-   * Nhận sự kiện trong một transaction: khóa idempotency → sự kiện → delivery (ING-02).
+   * Nhận sự kiện trong một transaction: khóa idempotency → sự kiện → `onCreated` (ING-02).
    *
    * Khóa ghi TRƯỚC sự kiện (ING-03.6): request thua cuộc đụng khóa là dừng ngay, không bao giờ
    * ghi payload. Khóa ngoại tới sự kiện được hoãn tới COMMIT nên thứ tự này hợp lệ.
    */
-  ingest(input: {
-    event: NewEvent;
-    idempotency: IdempotencyClaim | null;
-  }): Promise<IngestOutcome> {
+  ingest(
+    input: { event: NewEvent; idempotency: IdempotencyClaim | null },
+    onCreated: TransactionStep,
+  ): Promise<IngestOutcome> {
     const { event, idempotency } = input;
     return withTransaction(this.pool, async (client) => {
       if (idempotency) {
@@ -65,33 +56,23 @@ export class PostgresEventStore implements EventStore {
         if (!claimed) return readExistingKey(client, event.appId, idempotency);
       }
       await insertEvent(client, event);
-      const deliveryCount = await insertDeliveries(client, event);
-      return { status: 'created', deliveryCount };
+      await onCreated(toTransaction(client));
+      return { status: 'created' };
     });
   }
 
-  /** Đọc sự kiện của app kèm delivery tóm tắt (cũ nhất trước). */
+  /** Đọc sự kiện của app kèm payload. */
   async findById(
     appId: Id<'app'>,
     id: Id<'event'>,
-  ): Promise<EventDetail | null> {
-    const found = await this.pool.query<EventDetailRow>(
+  ): Promise<EventRecord | null> {
+    const { rows } = await this.pool.query<EventDetailRow>(
       `SELECT id, customer_id, type, payload, created_at FROM events
        WHERE id = $1 AND app_id = $2`,
       [idToUuid(id), idToUuid(appId)],
     );
-    const row = found.rows[0];
-    if (!row) return null;
-    const deliveries = await this.pool.query<DeliveryRow>(
-      `SELECT id, endpoint_id, status, attempt_count FROM deliveries
-       WHERE event_id = $1 ORDER BY id`,
-      [row.id],
-    );
-    return {
-      ...toSummary(row),
-      payload: row.payload,
-      deliveries: deliveries.rows.map(toDeliverySummary),
-    };
+    const row = rows[0];
+    return row ? { ...toSummary(row), payload: row.payload } : null;
   }
 
   /**
@@ -200,8 +181,8 @@ async function readExistingKey(
 }
 
 /**
- * Ghi sự kiện. `dispatched_at = created_at`: giai đoạn 1 tạo delivery ngay trong transaction này
- * nên sự kiện coi như đã fan-out (giai đoạn 2 đổi sang outbox). Payload gửi dạng chuỗi JSON
+ * Ghi sự kiện. `dispatched_at = created_at`: giai đoạn 1 fan-out ngay trong transaction này
+ * (`onCreated`) nên sự kiện coi như đã fan-out (giai đoạn 2 đổi sang outbox). Payload gửi dạng chuỗi JSON
  * rồi ép `::jsonb`, để `pg` không tự đổi object theo cách khác.
  */
 async function insertEvent(
@@ -222,44 +203,6 @@ async function insertEvent(
   );
 }
 
-/**
- * Tạo một delivery `pending` cho mỗi endpoint của (app, customer) chưa xóa, chưa vô hiệu hóa
- * và có `type` trong `event_types`; trả số delivery đã tạo (0 vẫn hợp lệ, API-20).
- *
- * ID delivery sinh ở ứng dụng từ giờ của sự kiện (DAT-01, DAT-22), rồi `unnest` ghép hai mảng
- * (ID delivery, ID endpoint) thành các dòng để chèn bằng đúng một câu lệnh. Endpoint bị
- * xóa/tắt SAU câu chọn này vẫn nhận delivery; worker xử lý trường hợp đó (spec 07).
- */
-async function insertDeliveries(
-  client: pg.PoolClient,
-  event: NewEvent,
-): Promise<number> {
-  const { rows } = await client.query<{ id: string }>(
-    `SELECT id FROM endpoints
-     WHERE app_id = $1 AND customer_id = $2
-       AND deleted_at IS NULL AND disabled_at IS NULL
-       AND $3 = ANY(event_types)`,
-    [idToUuid(event.appId), event.customerId, event.type],
-  );
-  if (rows.length === 0) return 0;
-  const deliveryIds = rows.map(() =>
-    idToUuid(newId('delivery', event.createdAt.getTime())),
-  );
-  await client.query(
-    `INSERT INTO deliveries (id, event_id, endpoint_id, status, attempt_count,
-       next_attempt_at, gate_blocked_count, created_at, updated_at)
-     SELECT d.id, $1, d.endpoint_id, 'pending', 0, $4, 0, $4, $4
-     FROM unnest($2::uuid[], $3::uuid[]) AS d(id, endpoint_id)`,
-    [
-      idToUuid(event.id),
-      deliveryIds,
-      rows.map((row) => row.id),
-      event.createdAt,
-    ],
-  );
-  return rows.length;
-}
-
 /** Đổi một dòng `events` sang `EventSummary`; UUID thành TypeID (DAT-03). */
 function toSummary(row: EventRow): EventSummary {
   return {
@@ -267,15 +210,5 @@ function toSummary(row: EventRow): EventSummary {
     customerId: row.customer_id,
     type: row.type,
     createdAt: row.created_at,
-  };
-}
-
-/** Đổi một dòng `deliveries` sang `DeliverySummary`. */
-function toDeliverySummary(row: DeliveryRow): DeliverySummary {
-  return {
-    id: idFromUuid('delivery', row.id),
-    endpointId: idFromUuid('endpoint', row.endpoint_id),
-    status: row.status,
-    attemptCount: row.attempt_count,
   };
 }

@@ -1,9 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { PostgresAccessStore } from '../../src/adapters/postgres/access-store.js';
-import { PostgresDeliveryQueryStore } from '../../src/adapters/postgres/delivery-query-store.js';
-import { PostgresEndpointStore } from '../../src/adapters/postgres/endpoint-store.js';
+import { PostgresAccessStore } from '../../src/adapters/postgres/access/access-store.js';
+import { PostgresDeliveryQueryStore } from '../../src/adapters/postgres/delivery/delivery-query-store.js';
+import { PostgresPendingDeliveryStore } from '../../src/adapters/postgres/delivery/pending-delivery-store.js';
+import { PostgresEndpointStore } from '../../src/adapters/postgres/endpoints/endpoint-store.js';
 import { runMigrations } from '../../src/adapters/postgres/migrator.js';
+import {
+  toTransaction,
+  withTransaction,
+} from '../../src/adapters/postgres/transaction.js';
 import { type Id, idFromUuid, idToUuid, newId } from '../../src/core/id.js';
 import { CreateApp } from '../../src/features/access/use-cases/create-app.use-case.js';
 import type { DeliverySummary } from '../../src/features/delivery/ports/delivery-query-store.port.js';
@@ -46,15 +51,11 @@ async function createApp(): Promise<Id<'app'>> {
   return appId;
 }
 
-/** Thêm endpoint của `appId` bằng store thật; `deleted` thì xóa mềm ngay. */
-async function addEndpoint(
-  appId: Id<'app'>,
-  options: { deleted?: boolean } = {},
-): Promise<Id<'endpoint'>> {
+/** Thêm endpoint của `appId` bằng store thật. */
+async function addEndpoint(appId: Id<'app'>): Promise<Id<'endpoint'>> {
   const endpoints = new PostgresEndpointStore(pool);
   const endpoint = buildEndpoint(appId);
   await endpoints.insertWithinLimit(endpoint, 1_000);
-  if (options.deleted) await endpoints.softDelete(appId, endpoint.id, BASE);
   return endpoint.id;
 }
 
@@ -125,12 +126,20 @@ async function addDelivery(seed: QueryDeliverySeed): Promise<DeliverySummary> {
 
 describeDeliveryQueryStoreContract('postgres', async () => {
   await pool.query('TRUNCATE apps CASCADE');
+  const appId = await createApp();
+  const store = new PostgresDeliveryQueryStore(pool);
   return {
-    store: new PostgresDeliveryQueryStore(pool),
-    appId: await createApp(),
-    otherAppId: await createApp(),
-    addEndpoint,
-    addEvent: (appId) => addEvent(appId),
+    store,
+    eventDeliveries: store,
+    insertPending: (deliveries) =>
+      withTransaction(pool, (client) =>
+        new PostgresPendingDeliveryStore().insertPending(
+          deliveries,
+          toTransaction(client),
+        ),
+      ),
+    addEndpoint: () => addEndpoint(appId),
+    addEvent: () => addEvent(appId),
     addDelivery,
     addAttempt: async (deliveryId, a) => {
       await pool.query(
@@ -170,8 +179,7 @@ describe('PostgresDeliveryQueryStore plan', () => {
 
     const store = new PostgresDeliveryQueryStore(pool);
     const spy = vi.spyOn(pool, 'query');
-    await store.list(appId, { endpointId, afterId: first.id, limit: 21 });
-    // Lời gọi cuối là câu chính (sau câu kiểm phạm vi và câu tra cursor).
+    await store.list({ endpointId, after: first, limit: 21 });
     const lastCall: unknown[] = spy.mock.calls.at(-1) ?? [];
     const [text, values] = lastCall as [string, unknown[]];
     spy.mockRestore();

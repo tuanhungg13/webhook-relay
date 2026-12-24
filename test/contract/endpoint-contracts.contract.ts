@@ -1,0 +1,152 @@
+import { type Id, newId } from '../../src/core/id.js';
+import type {
+  EndpointHealth,
+  EndpointOwnership,
+  EndpointSubscriptions,
+  EndpointTargets,
+} from '../../src/features/endpoints/contract/endpoints.contract.js';
+import type { Endpoint } from '../../src/features/endpoints/ports/endpoint-store.port.js';
+import type { TransactionStep } from '../../src/platform/transaction.js';
+import {
+  buildEndpoint,
+  type EndpointStoreHarness,
+} from './endpoint-store.contract.js';
+
+/** Bản hiện thực contract của module endpoints cần kiểm, kèm store để dựng dữ liệu. */
+export interface EndpointContractsHarness extends EndpointStoreHarness {
+  contracts: EndpointSubscriptions &
+    EndpointTargets &
+    EndpointHealth &
+    EndpointOwnership;
+  /** Chạy `step` trong một transaction rồi commit; ném lỗi thì hủy. */
+  inTransaction: (step: TransactionStep) => Promise<void>;
+}
+
+/**
+ * Bộ contract test của những gì module endpoints mở cho module khác (ARCH-12, ARCH-21): bản
+ * Postgres và bản giả in-memory chạy đúng các ca này.
+ *
+ * `setup` được gọi trước mỗi ca và phải trả về dữ liệu RỖNG.
+ */
+export function describeEndpointContracts(
+  name: string,
+  setup: () => Promise<EndpointContractsHarness>,
+): void {
+  describe(`endpoints module contracts: ${name}`, () => {
+    /** Giờ báo kết quả gửi đầu tiên trong ca `recordOutcome`. */
+    const at = new Date('2026-10-08T10:00:00Z');
+    let h: EndpointContractsHarness;
+    let appId: Id<'app'>;
+    let otherAppId: Id<'app'>;
+
+    beforeEach(async () => {
+      h = await setup();
+      appId = await h.createApp();
+      otherAppId = await h.createApp();
+    });
+
+    /** Thêm một endpoint của `owner`; mặc định đăng ký `order.created` cho `cus_1`. */
+    async function add(
+      overrides: Partial<Endpoint> = {},
+      owner = appId,
+    ): Promise<Id<'endpoint'>> {
+      const endpoint = buildEndpoint(owner, overrides);
+      await h.store.insertWithinLimit(endpoint, 100);
+      return endpoint.id;
+    }
+
+    it('MC1: findSubscribed returns exactly the active endpoints of the customer that want the type', async () => {
+      const match1 = await add({ eventTypes: ['order.created', 'order.paid'] });
+      const match2 = await add();
+      await add({ eventTypes: ['order.paid'] });
+      await add({ customerId: 'cus_2' });
+      await add({}, otherAppId);
+      await h.store.softDelete(appId, await add(), at);
+      await h.store.disable(appId, await add(), at);
+
+      let found: Id<'endpoint'>[] = [];
+      await h.inTransaction(async (tx) => {
+        found = await h.contracts.findSubscribed(
+          { appId, customerId: 'cus_1', type: 'order.created' },
+          tx,
+        );
+      });
+      expect(found.sort()).toEqual([match1, match2].sort());
+
+      await h.inTransaction(async (tx) => {
+        const query = { appId, customerId: 'cus_none', type: 'order.created' };
+        expect(await h.contracts.findSubscribed(query, tx)).toEqual([]);
+      });
+    });
+
+    it('MC2: findTarget returns the current endpoint, deleted and disabled ones included (WRK-06)', async () => {
+      const id = await add({
+        previousSecret: 'whsec_old',
+        previousSecretExpiresAt: at,
+      });
+      const target = {
+        url: 'https://shop.example/hook',
+        secret: 'whsec_current',
+        previousSecret: 'whsec_old',
+        previousSecretExpiresAt: at,
+        deletedAt: null,
+        disabledAt: null,
+      };
+      expect(await h.contracts.findTarget(id)).toEqual(target);
+
+      await h.store.update(appId, id, { url: 'https://new.example/h' }, at);
+      await h.store.disable(appId, id, at);
+      await h.store.softDelete(appId, id, at);
+      expect(await h.contracts.findTarget(id)).toEqual({
+        ...target,
+        url: 'https://new.example/h',
+        deletedAt: at,
+        disabledAt: at,
+      });
+      expect(
+        await h.contracts.findTarget(newId('endpoint', at.getTime())),
+      ).toBeNull();
+    });
+
+    it('MC3: recordOutcome keeps the first failure time and clears it on success (RTY-10)', async () => {
+      const id = await add();
+      const untouched = await add();
+      const report = (succeeded: boolean, second: number) =>
+        h.inTransaction((tx) =>
+          h.contracts.recordOutcome(
+            id,
+            { succeeded, at: new Date(at.getTime() + second * 1_000) },
+            tx,
+          ),
+        );
+      const firstFailureAt = async (endpointId: Id<'endpoint'>) =>
+        (await h.store.findById(appId, endpointId))?.firstFailureAt;
+
+      await report(true, 0);
+      expect(await firstFailureAt(id)).toBeNull();
+      await report(false, 1);
+      await report(false, 2);
+      expect(await firstFailureAt(id)).toEqual(new Date(at.getTime() + 1_000));
+      await report(true, 3);
+      expect(await firstFailureAt(id)).toBeNull();
+      expect(await firstFailureAt(untouched)).toBeNull();
+    });
+
+    it('MC4: endpointBelongsToApp is true only for the owning app, soft-deleted endpoints included (API-04)', async () => {
+      const id = await add();
+      expect(await h.contracts.endpointBelongsToApp(appId, id)).toBe(true);
+      expect(await h.contracts.endpointBelongsToApp(otherAppId, id)).toBe(
+        false,
+      );
+      expect(
+        await h.contracts.endpointBelongsToApp(
+          appId,
+          newId('endpoint', at.getTime()),
+        ),
+      ).toBe(false);
+
+      await h.store.softDelete(appId, id, at);
+      expect(await h.contracts.endpointBelongsToApp(appId, id)).toBe(true);
+    });
+  });
+}

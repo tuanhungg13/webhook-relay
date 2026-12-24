@@ -6,27 +6,12 @@ import type {
   DeliveryStore,
   NewAttempt,
 } from '../../src/features/delivery/ports/delivery-store.port.js';
+import type { TransactionStep } from '../../src/platform/transaction.js';
 
 /** "Bây giờ" của các ca test; mọi mốc khác tính từ đây. */
 export const NOW = new Date('2026-10-08T10:00:00Z');
 /** Lease dùng trong test: 30 giây như mặc định. */
 export const LEASE_MS = 30_000;
-/** Sự kiện mà harness phải dựng cho mọi delivery (để kiểm `loadTarget`). */
-export const SEED_EVENT = {
-  type: 'order.created',
-  createdAt: new Date('2026-10-08T09:00:00Z'),
-  payload: { order_id: 'o1' },
-};
-/** Endpoint mà harness phải dựng cho mọi delivery; xóa/tắt thì mốc là `SEED_GONE_AT`. */
-export const SEED_ENDPOINT = {
-  url: 'https://shop.example/hook',
-  secret: 'whsec_current',
-  previousSecret: 'whsec_previous',
-  previousSecretExpiresAt: new Date('2026-10-09T09:00:00Z'),
-};
-/** Mốc xóa / vô hiệu hóa endpoint của harness. */
-export const SEED_GONE_AT = new Date('2026-10-08T09:30:00Z');
-
 /** Trạng thái ban đầu của một delivery mà test cần dựng. */
 export interface DeliverySeed {
   /** Mặc định `pending`. */
@@ -42,8 +27,6 @@ export interface DeliverySeed {
   priorAttempts?: number;
   lastError?: string | null;
   gateBlockedCount?: number;
-  /** Trạng thái endpoint của delivery; mặc định `active`. */
-  endpoint?: 'active' | 'deleted' | 'disabled';
 }
 
 /** Ảnh chụp một delivery để test so sánh. */
@@ -73,13 +56,14 @@ export interface DeliveryStoreHarness {
   addDelivery: (seed?: DeliverySeed) => Promise<Id<'delivery'>>;
   readDelivery: (id: Id<'delivery'>) => Promise<DeliveryView>;
   readAttempts: (id: Id<'delivery'>) => Promise<AttemptView[]>;
-  /** `first_failure_at` của endpoint mà delivery `id` trỏ tới. */
-  firstFailureAt: (id: Id<'delivery'>) => Promise<Date | null>;
   cleanup?: () => Promise<void>;
 }
 
 /** Mốc cách `NOW` một khoảng `ms` (âm là quá khứ). */
 export const at = (ms: number) => new Date(NOW.getTime() + ms);
+
+/** Việc kèm theo rỗng, cho các ca không quan tâm tới bước sau khi ghi attempt. */
+export const noStep = () => Promise.resolve();
 
 /** Một attempt lỗi HTTP `status` bắt đầu lúc `startedAt`. */
 export function httpAttempt(status: number, startedAt = NOW): NewAttempt {
@@ -130,12 +114,28 @@ export function describeDeliveryStoreContract(
       decision: DeliveryDecision = RETRY_IN_5S,
       now = NOW,
     ) =>
-      h.store.recordAttempt(c, {
-        attempt: httpAttempt(503, now),
-        decision,
-        lastError: 'http 503',
-        now,
-      });
+      h.store.recordAttempt(
+        c,
+        {
+          attempt: httpAttempt(503, now),
+          decision,
+          lastError: 'http 503',
+          now,
+        },
+        noStep,
+      );
+    /** Ghi attempt lỗi 503 kèm việc `step` trong cùng transaction. */
+    const recordWith = (c: ClaimedDelivery, step: TransactionStep) =>
+      h.store.recordAttempt(
+        c,
+        {
+          attempt: httpAttempt(503),
+          decision: RETRY_IN_5S,
+          lastError: 'http 503',
+          now: NOW,
+        },
+        step,
+      );
 
     beforeEach(async () => {
       h = await setup();
@@ -205,20 +205,6 @@ export function describeDeliveryStoreContract(
       expect(await claim(NOW, 4)).toHaveLength(4);
     });
 
-    it('loads the event and the current endpoint (WRK-06)', async () => {
-      await h.addDelivery({ endpoint: 'disabled' });
-      const c = await claimOne();
-
-      const target = await h.store.loadTarget(c);
-
-      expect(target.event).toEqual({ id: c.eventId, ...SEED_EVENT });
-      expect(target.endpoint).toEqual({
-        ...SEED_ENDPOINT,
-        deletedAt: null,
-        disabledAt: SEED_GONE_AT,
-      });
-    });
-
     it('numbers attempts 1, 2, 3 and applies each decision (C3)', async () => {
       const id = await h.addDelivery({ gateBlockedCount: 2 });
 
@@ -267,12 +253,16 @@ export function describeDeliveryStoreContract(
       });
       const c = await claimOne();
 
-      await h.store.recordAttempt(c, {
-        attempt: httpAttempt(200),
-        decision: { status: 'succeeded' },
-        lastError: null,
-        now: NOW,
-      });
+      await h.store.recordAttempt(
+        c,
+        {
+          attempt: httpAttempt(200),
+          decision: { status: 'succeeded' },
+          lastError: null,
+          now: NOW,
+        },
+        noStep,
+      );
 
       expect(await h.readDelivery(id)).toMatchObject({
         status: 'succeeded',
@@ -288,17 +278,21 @@ export function describeDeliveryStoreContract(
       const id = await h.addDelivery();
       const c = await claimOne();
 
-      await h.store.recordAttempt(c, {
-        attempt: {
-          ...httpAttempt(0),
-          httpStatus: null,
-          responseSnippet: null,
-          error: 'connection_error',
+      await h.store.recordAttempt(
+        c,
+        {
+          attempt: {
+            ...httpAttempt(0),
+            httpStatus: null,
+            responseSnippet: null,
+            error: 'connection_error',
+          },
+          decision: RETRY_IN_5S,
+          lastError: 'connection_error',
+          now: NOW,
         },
-        decision: RETRY_IN_5S,
-        lastError: 'connection_error',
-        now: NOW,
-      });
+        noStep,
+      );
 
       expect(await h.readAttempts(id)).toEqual([
         expect.objectContaining({
@@ -329,12 +323,16 @@ export function describeDeliveryStoreContract(
       const slow = await claimOne();
       const fast = await claimOne(at(LEASE_MS + 1));
 
-      await h.store.recordAttempt(fast, {
-        attempt: httpAttempt(200, at(LEASE_MS + 1)),
-        decision: { status: 'succeeded' },
-        lastError: null,
-        now: at(LEASE_MS + 2),
-      });
+      await h.store.recordAttempt(
+        fast,
+        {
+          attempt: httpAttempt(200, at(LEASE_MS + 1)),
+          decision: { status: 'succeeded' },
+          lastError: null,
+          now: at(LEASE_MS + 2),
+        },
+        noStep,
+      );
       expect(await recordFailure(slow)).toBe('lease_lost');
 
       expect((await h.readDelivery(id)).status).toBe('succeeded');
@@ -391,23 +389,35 @@ export function describeDeliveryStoreContract(
       expect((await h.readDelivery(id)).status).toBe('in_flight');
     });
 
-    it('sets first_failure_at once and clears it on success (C6, RTY-10)', async () => {
+    it('runs onRecorded with the write, but not when the lease is lost', async () => {
+      await h.addDelivery();
+      const c = await claimOne();
+      const step = vi.fn(noStep);
+
+      expect(await recordWith({ ...c, leaseToken: randomUUID() }, step)).toBe(
+        'lease_lost',
+      );
+      expect(step).not.toHaveBeenCalled();
+
+      expect(await recordWith(c, step)).toBe('done');
+      expect(step).toHaveBeenCalledTimes(1);
+    });
+
+    it('a failing onRecorded cancels the attempt and keeps the lease', async () => {
       const id = await h.addDelivery();
+      const c = await claimOne();
 
-      await recordFailure(await claimOne());
-      expect(await h.firstFailureAt(id)).toEqual(NOW);
+      await expect(
+        recordWith(c, () => Promise.reject(new Error('health failed'))),
+      ).rejects.toThrow('health failed');
 
-      await recordFailure(await claimOne(at(5_000)), RETRY_IN_5S, at(5_000));
-      expect(await h.firstFailureAt(id)).toEqual(NOW);
-
-      const last = await claimOne(at(10_000));
-      await h.store.recordAttempt(last, {
-        attempt: httpAttempt(200, at(10_000)),
-        decision: { status: 'succeeded' },
-        lastError: null,
-        now: at(10_000),
+      expect(await h.readAttempts(id)).toEqual([]);
+      expect(await h.readDelivery(id)).toMatchObject({
+        status: 'in_flight',
+        attemptCount: 0,
+        leaseToken: c.leaseToken,
       });
-      expect(await h.firstFailureAt(id)).toBeNull();
+      expect(await recordWith(c, noStep)).toBe('done');
     });
   });
 }

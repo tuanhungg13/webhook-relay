@@ -1,6 +1,5 @@
-import { checkHost } from '../../../core/host-check.js';
+import { checkHost, type HostResolver } from '../../../core/host-check.js';
 import type { Cidr } from '../../../core/ip-policy.js';
-import type { HostResolver } from '../ports/host-resolver.port.js';
 
 /** Thứ cần để kiểm host của endpoint: bộ phân giải DNS và `SSRF_ALLOWLIST` đã parse. */
 export interface HostCheckDeps {

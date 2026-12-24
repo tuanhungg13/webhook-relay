@@ -1,11 +1,17 @@
 import pg from 'pg';
-import { PostgresAccessStore } from '../../src/adapters/postgres/access-store.js';
-import { PostgresEndpointStore } from '../../src/adapters/postgres/endpoint-store.js';
+import { PostgresAccessStore } from '../../src/adapters/postgres/access/access-store.js';
+import { PostgresEndpointContracts } from '../../src/adapters/postgres/endpoints/endpoint-contracts.js';
+import { PostgresEndpointStore } from '../../src/adapters/postgres/endpoints/endpoint-store.js';
 import { runMigrations } from '../../src/adapters/postgres/migrator.js';
+import {
+  toTransaction,
+  withTransaction,
+} from '../../src/adapters/postgres/transaction.js';
 import { idToUuid } from '../../src/core/id.js';
 import { CreateApp } from '../../src/features/access/use-cases/create-app.use-case.js';
 import { systemClock } from '../../src/platform/clock.js';
 import { createLogger } from '../../src/platform/logger.js';
+import { describeEndpointContracts } from '../contract/endpoint-contracts.contract.js';
 import {
   buildEndpoint,
   describeEndpointStoreContract,
@@ -45,6 +51,48 @@ afterAll(async () => {
 describeEndpointStoreContract('postgres', async () => {
   await pool.query('TRUNCATE apps CASCADE');
   return { store: new PostgresEndpointStore(pool), createApp };
+});
+
+describeEndpointContracts('postgres', async () => {
+  await pool.query('TRUNCATE apps CASCADE');
+  return {
+    store: new PostgresEndpointStore(pool),
+    contracts: new PostgresEndpointContracts(pool),
+    createApp,
+    inTransaction: (step) =>
+      withTransaction(pool, (client) => step(toTransaction(client))),
+  };
+});
+
+describe('PostgresEndpointContracts in a transaction', () => {
+  // Chạy nhầm trên pool thay vì trên `tx` thì mọi ca khác vẫn xanh, chỉ ca này đỏ.
+  it('MC7: a rolled back transaction leaves no trace of recordOutcome, and sees its own writes', async () => {
+    const store = new PostgresEndpointStore(pool);
+    const contracts = new PostgresEndpointContracts(pool);
+    const appId = await createApp();
+    const endpoint = buildEndpoint(appId);
+    await store.insertWithinLimit(endpoint, LIMIT);
+    const query = { appId, customerId: 'cus_1', type: 'order.created' };
+
+    await expect(
+      withTransaction(pool, async (client) => {
+        const tx = toTransaction(client);
+        await contracts.recordOutcome(
+          endpoint.id,
+          { succeeded: false, at: new Date() },
+          tx,
+        );
+        await client.query(
+          'UPDATE endpoints SET disabled_at = now(), disabled_reason = $2 WHERE id = $1',
+          [idToUuid(endpoint.id), 'manual'],
+        );
+        expect(await contracts.findSubscribed(query, tx)).toEqual([]);
+        throw new Error('cancel');
+      }),
+    ).rejects.toThrow('cancel');
+
+    expect(await store.findById(appId, endpoint.id)).toEqual(endpoint);
+  });
 });
 
 describe('PostgresEndpointStore concurrency', () => {

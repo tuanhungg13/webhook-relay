@@ -1,92 +1,154 @@
-import { newId } from '../../../core/id.js';
 import { InMemoryDeliveryQueryStore } from '../../../../test/fakes/in-memory-delivery-query-store.js';
-import type { DeliverySummary } from '../ports/delivery-query-store.port.js';
+import { type Id, newId } from '../../../core/id.js';
+import type { EndpointOwnership } from '../../endpoints/contract/endpoints.contract.js';
+import type { EventOwnership } from '../../ingestion/contract/ingestion.contract.js';
 import { GetDelivery } from './get-delivery.use-case.js';
 import { ListDeliveries } from './list-deliveries.use-case.js';
 
 /** Giờ gốc của các ca test. */
 const BASE_MS = Date.parse('2026-10-08T10:00:00Z');
 
-/** Store giả có một app, một endpoint và `count` delivery, delivery sau mới hơn 1 giây. */
+/**
+ * Store giả có app A (một endpoint, `count` delivery, delivery sau mới hơn 1 giây) và app B (một
+ * endpoint, một delivery). `owners` đóng vai hai module endpoints và ingestion.
+ */
 function setup(count: number) {
   const store = new InMemoryDeliveryQueryStore();
-  const appId = newId('app', BASE_MS);
-  const endpointId = newId('endpoint', BASE_MS);
-  store.endpointApps.set(endpointId, appId);
-  for (let i = 0; i < count; i++) {
-    const createdAt = new Date(BASE_MS + i * 1_000);
-    const delivery: DeliverySummary = {
-      id: newId('delivery', createdAt.getTime()),
-      eventId: newId('event', createdAt.getTime()),
-      endpointId,
-      status: 'pending',
-      failedReason: null,
-      attemptCount: 0,
-      nextAttemptAt: createdAt,
-      lastError: null,
-      createdAt,
-      updatedAt: createdAt,
-    };
-    store.deliveries.push(delivery);
-  }
-  const newest = [...store.deliveries].reverse().map((d) => d.id);
-  return { store, appId, endpointId, newest };
+  /** ID endpoint hoặc sự kiện → app sở hữu. */
+  const owners = new Map<string, Id<'app'>>();
+  const owns = (appId: Id<'app'>, id: string) =>
+    Promise.resolve(owners.get(id) === appId);
+  const endpoints: EndpointOwnership = { endpointBelongsToApp: owns };
+  const events: EventOwnership = { eventBelongsToApp: owns };
+
+  /** Thêm một app có một endpoint và `n` delivery, mỗi delivery một sự kiện. */
+  const addApp = async (n: number) => {
+    const appId = newId('app', BASE_MS);
+    const endpointId = newId('endpoint', BASE_MS);
+    owners.set(endpointId, appId);
+    for (let i = 0; i < n; i++) {
+      const createdAt = new Date(BASE_MS + i * 1_000);
+      const eventId = newId('event', createdAt.getTime());
+      owners.set(eventId, appId);
+      const id = newId('delivery', createdAt.getTime());
+      await store.insertPending({
+        eventId,
+        createdAt,
+        targets: [{ id, endpointId }],
+      });
+    }
+    const own = store.deliveries.filter((d) => d.endpointId === endpointId);
+    return { appId, endpointId, newest: own.reverse() };
+  };
+  return {
+    store,
+    addApp,
+    list: new ListDeliveries(store, endpoints, events),
+    get: new GetDelivery(store, endpoints),
+    apps: async () => ({ a: await addApp(count), b: await addApp(1) }),
+  };
 }
 
 // U2
 describe('ListDeliveries', () => {
-  it('returns a page and the last id as nextAfterId when more remain', async () => {
-    const { store, appId, endpointId, newest } = setup(3);
-    const result = await new ListDeliveries(store).execute({
+  it('pages with the last id as nextAfterId, then null at the end', async () => {
+    const { list, apps } = setup(3);
+    const { appId, endpointId, newest } = (await apps()).a;
+    const ids = newest.map((d) => d.id);
+
+    const first = await list.execute({ appId, endpointId, limit: 2 });
+    if (first.status !== 'ok') throw new Error(first.status);
+    expect(first.deliveries.map((d) => d.id)).toEqual(ids.slice(0, 2));
+    expect(first.nextAfterId).toBe(ids[1]);
+
+    const last = await list.execute({
       appId,
       endpointId,
+      afterId: ids[1],
       limit: 2,
     });
-    expect(result).toEqual({
-      status: 'ok',
-      deliveries: expect.any(Array),
-      nextAfterId: newest[1],
-    });
-    if (result.status !== 'ok') throw new Error(result.status);
-    expect(result.deliveries.map((d) => d.id)).toEqual(newest.slice(0, 2));
+    if (last.status !== 'ok') throw new Error(last.status);
+    expect(last.deliveries.map((d) => d.id)).toEqual(ids.slice(2));
+    expect(last.nextAfterId).toBeNull();
   });
 
   it('returns nextAfterId null when the page is exactly the rest', async () => {
-    const { store, appId, endpointId } = setup(2);
-    const result = await new ListDeliveries(store).execute({
-      appId,
-      endpointId,
-      limit: 2,
-    });
+    const { list, apps } = setup(2);
+    const { appId, endpointId } = (await apps()).a;
+    const result = await list.execute({ appId, endpointId, limit: 2 });
     if (result.status !== 'ok') throw new Error(result.status);
     expect(result.deliveries).toHaveLength(2);
     expect(result.nextAfterId).toBeNull();
   });
 
-  it('passes invalid_cursor through', async () => {
-    const { store, appId, endpointId } = setup(1);
-    const result = await new ListDeliveries(store).execute({
-      appId,
-      endpointId,
-      afterId: newId('delivery', BASE_MS),
-      limit: 2,
-    });
-    expect(result).toEqual({ status: 'invalid_cursor' });
+  // Store không biết app, nên đây là chỗ duy nhất chặn app này đọc delivery của app kia (API-04).
+  it("gives an empty page for another app's or an unknown scope, without reading deliveries", async () => {
+    const { store, list, apps } = setup(1);
+    const { a, b } = await apps();
+    const read = vi.spyOn(store, 'list');
+    const empty = { status: 'ok', deliveries: [], nextAfterId: null };
+    const { appId } = a;
+    const theirEvent = b.newest[0]!.eventId;
+
+    for (const scope of [
+      { endpointId: b.endpointId },
+      { eventId: theirEvent },
+      { endpointId: a.endpointId, eventId: theirEvent },
+      { endpointId: b.endpointId, eventId: a.newest[0]!.eventId },
+      { endpointId: newId('endpoint', BASE_MS) },
+    ]) {
+      expect(await list.execute({ appId, ...scope, limit: 10 })).toEqual(empty);
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unknown cursor and another app's delivery as cursor the same way", async () => {
+    const { list, apps } = setup(1);
+    const { a, b } = await apps();
+    for (const afterId of [newId('delivery', BASE_MS), b.newest[0]!.id]) {
+      expect(
+        await list.execute({
+          appId: a.appId,
+          endpointId: a.endpointId,
+          afterId,
+          limit: 2,
+        }),
+      ).toEqual({ status: 'invalid_cursor' });
+    }
   });
 });
 
 // U3
 describe('GetDelivery', () => {
-  it('finds a delivery of the app and not_found for another app', async () => {
-    const { store, appId, newest } = setup(1);
-    const useCase = new GetDelivery(store);
-    const found = await useCase.execute({ appId, id: newest[0]! });
-    expect(found).toMatchObject({
+  it('finds a delivery of the app with its attempts', async () => {
+    const { store, get, apps } = setup(1);
+    const { appId, newest } = (await apps()).a;
+    const attempt = {
+      id: newId('attempt', BASE_MS),
+      attemptNumber: 1,
+      startedAt: new Date(BASE_MS),
+      durationMs: 5,
+      httpStatus: 500,
+      responseSnippet: 'oops',
+      error: null,
+    };
+    store.attempts.push({ deliveryId: newest[0]!.id, attempt });
+
+    expect(await get.execute({ appId, id: newest[0]!.id })).toEqual({
       status: 'found',
-      delivery: { id: newest[0], attempts: [] },
+      delivery: { ...newest[0], attempts: [attempt] },
     });
-    expect(
-      await useCase.execute({ appId: newId('app', BASE_MS), id: newest[0]! }),
-    ).toEqual({ status: 'not_found' });
+  });
+
+  it("answers not_found for another app's delivery without reading its attempts, like an unknown one", async () => {
+    const { store, get, apps } = setup(1);
+    const { a, b } = await apps();
+    const readAttempts = vi.spyOn(store, 'listAttempts');
+    for (const id of [b.newest[0]!.id, newId('delivery', BASE_MS)]) {
+      expect(await get.execute({ appId: a.appId, id })).toEqual({
+        status: 'not_found',
+      });
+    }
+    expect(readAttempts).not.toHaveBeenCalled();
   });
 });

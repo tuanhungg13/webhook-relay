@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { PostgresAccessStore } from '../../src/adapters/postgres/access-store.js';
-import { PostgresDeliveryStore } from '../../src/adapters/postgres/delivery-store.js';
-import { PostgresEndpointStore } from '../../src/adapters/postgres/endpoint-store.js';
+import { PostgresAccessStore } from '../../src/adapters/postgres/access/access-store.js';
+import { PostgresDeliveryStore } from '../../src/adapters/postgres/delivery/delivery-store.js';
+import { PostgresEndpointStore } from '../../src/adapters/postgres/endpoints/endpoint-store.js';
 import { runMigrations } from '../../src/adapters/postgres/migrator.js';
 import { type Id, idFromUuid, idToUuid, newId } from '../../src/core/id.js';
 import { CreateApp } from '../../src/features/access/use-cases/create-app.use-case.js';
@@ -15,9 +15,7 @@ import {
   describeDeliveryStoreContract,
   LEASE_MS,
   NOW,
-  SEED_ENDPOINT,
-  SEED_EVENT,
-  SEED_GONE_AT,
+  noStep,
 } from '../contract/delivery-store.contract.js';
 import { buildEndpoint } from '../contract/endpoint-store.contract.js';
 import { createTestDatabase } from './postgres-test-db.js';
@@ -50,28 +48,16 @@ async function resetDatabase(): Promise<void> {
   ).execute({ name: 'ShopX' }));
 }
 
-/** Dựng endpoint (theo `seed.endpoint`) + sự kiện + delivery + attempt cũ bằng dòng thật. */
+/** Dựng endpoint + sự kiện + delivery + attempt cũ bằng dòng thật (khóa ngoại đòi có thật). */
 async function addDelivery(seed: DeliverySeed = {}): Promise<Id<'delivery'>> {
   const endpoints = new PostgresEndpointStore(pool);
-  const endpoint = buildEndpoint(appId, { ...SEED_ENDPOINT });
+  const endpoint = buildEndpoint(appId);
   await endpoints.insertWithinLimit(endpoint, 1_000);
-  if (seed.endpoint === 'deleted') {
-    await endpoints.softDelete(appId, endpoint.id, SEED_GONE_AT);
-  }
-  if (seed.endpoint === 'disabled') {
-    await endpoints.disable(appId, endpoint.id, SEED_GONE_AT);
-  }
-  const eventId = newId('event', SEED_EVENT.createdAt.getTime());
+  const eventId = newId('event', NOW.getTime());
   await pool.query(
     `INSERT INTO events (id, app_id, customer_id, type, payload, created_at, dispatched_at)
-     VALUES ($1, $2, 'cus_1', $3, $4::jsonb, $5, $5)`,
-    [
-      idToUuid(eventId),
-      idToUuid(appId),
-      SEED_EVENT.type,
-      JSON.stringify(SEED_EVENT.payload),
-      SEED_EVENT.createdAt,
-    ],
+     VALUES ($1, $2, 'cus_1', 'order.created', '{}', $3, $3)`,
+    [idToUuid(eventId), idToUuid(appId), NOW],
   );
   const id = newId('delivery', NOW.getTime());
   const inFlight = seed.status === 'in_flight';
@@ -130,14 +116,6 @@ describeDeliveryStoreContract('postgres', async () => {
         [idToUuid(id)],
       );
       return rows;
-    },
-    firstFailureAt: async (id) => {
-      const { rows } = await pool.query<{ first_failure_at: Date | null }>(
-        `SELECT p.first_failure_at FROM deliveries d
-         JOIN endpoints p ON p.id = d.endpoint_id WHERE d.id = $1`,
-        [idToUuid(id)],
-      );
-      return rows[0]!.first_failure_at;
     },
   };
 });
@@ -210,19 +188,23 @@ describe('PostgresDeliveryStore under concurrency', () => {
       reason: 'endpoint_disabled',
       now: NOW,
     });
-    await store().recordAttempt(second!, {
-      attempt: {
-        id: newId('attempt', NOW.getTime()),
-        startedAt: NOW,
-        durationMs: 5,
-        httpStatus: null,
-        responseSnippet: null,
-        error: 'timeout',
+    await store().recordAttempt(
+      second!,
+      {
+        attempt: {
+          id: newId('attempt', NOW.getTime()),
+          startedAt: NOW,
+          durationMs: 5,
+          httpStatus: null,
+          responseSnippet: null,
+          error: 'timeout',
+        },
+        decision: { status: 'pending', nextAttemptAt: at(5_000) },
+        lastError: 'timeout',
+        now: NOW,
       },
-      decision: { status: 'pending', nextAttemptAt: at(5_000) },
-      lastError: 'timeout',
-      now: NOW,
-    });
+      noStep,
+    );
     const { rows } = await pool.query<{ id: string; ok: boolean }>(
       `SELECT id, (status = 'in_flight') = (lease_token IS NOT NULL)
          AND (lease_token IS NULL) = (lease_until IS NULL) AS ok

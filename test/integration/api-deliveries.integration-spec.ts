@@ -1,5 +1,7 @@
 import request from 'supertest';
-import { PostgresDeliveryStore } from '../../src/adapters/postgres/delivery-store.js';
+import { PostgresDeliveryStore } from '../../src/adapters/postgres/delivery/delivery-store.js';
+import { PostgresEndpointContracts } from '../../src/adapters/postgres/endpoints/endpoint-contracts.js';
+import { PostgresEventContracts } from '../../src/adapters/postgres/ingestion/event-contracts.js';
 import type {
   SendOutcome,
   WebhookSender,
@@ -54,12 +56,21 @@ describe('deliveries API on real Postgres', () => {
    */
   async function runWorker(outcomes: SendOutcome[]) {
     const store = new PostgresDeliveryStore(api.pool());
-    const deliver = new Deliver(store, scriptedSender(outcomes), systemClock, {
-      userAgent: 'WebhookRelay/test',
-      retryDelaysMs: [0],
-      logger: createLogger({ mode: 'test', level: 'silent' }),
-      random: () => 0,
-    });
+    const deliver = new Deliver(
+      {
+        store,
+        events: new PostgresEventContracts(api.pool()),
+        endpoints: new PostgresEndpointContracts(api.pool()),
+        sender: scriptedSender(outcomes),
+        clock: systemClock,
+      },
+      {
+        userAgent: 'WebhookRelay/test',
+        retryDelaysMs: [0],
+        logger: createLogger({ mode: 'test', level: 'silent' }),
+        random: () => 0,
+      },
+    );
     for (let round = 0; round < outcomes.length; round++) {
       // "Bây giờ" lệch về tương lai để lần retry vừa hẹn chắc chắn đã đến hạn.
       const now = new Date(Date.now() + 60_000);
@@ -183,6 +194,20 @@ describe('deliveries API on real Postgres', () => {
     expect(response.body.error.details).toEqual([
       { field: 'cursor', message: 'invalid cursor' },
     ]);
+  });
+
+  it('H3b: deliveries of a deleted endpoint stay readable and listable (spec 04)', async () => {
+    const { endpointId, eventId } = await endpointWithEvent('cus_h3b');
+    await request(api.server())
+      .delete(`/v1/endpoints/${endpointId}`)
+      .set(auth(api.keyA))
+      .expect(204);
+
+    for (const query of [`endpoint_id=${endpointId}`, `event_id=${eventId}`]) {
+      const list = await get(`/v1/deliveries?${query}`).expect(200);
+      expect(list.body.data).toHaveLength(1);
+      await get(`/v1/deliveries/${list.body.data[0].id}`).expect(200);
+    }
   });
 
   it(`H4: ${MANY_DELIVERIES} deliveries in pages of 100, newest first, none missed or repeated`, async () => {

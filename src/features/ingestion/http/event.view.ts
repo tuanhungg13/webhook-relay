@@ -1,8 +1,6 @@
-import type {
-  DeliveryStatus,
-  EventDetail,
-  EventSummary,
-} from '../ports/event-store.port.js';
+import type { DeliveryStatus } from '../../../core/delivery-state.js';
+import type { EventSummary } from '../ports/event-store.port.js';
+import type { EventDetail } from '../use-cases/get-event.use-case.js';
 
 /** Phản hồi nhận sự kiện (`202` mới, `200` trùng): chỉ ID và thời gian tạo của sự kiện. */
 export interface IngestedEventView {

@@ -1,7 +1,7 @@
 import pg from 'pg';
-import { PostgresAccessStore } from '../../src/adapters/postgres/access-store.js';
-import { PostgresEndpointStore } from '../../src/adapters/postgres/endpoint-store.js';
-import { PostgresEventStore } from '../../src/adapters/postgres/event-store.js';
+import { PostgresAccessStore } from '../../src/adapters/postgres/access/access-store.js';
+import { PostgresEventContracts } from '../../src/adapters/postgres/ingestion/event-contracts.js';
+import { PostgresEventStore } from '../../src/adapters/postgres/ingestion/event-store.js';
 import { runMigrations } from '../../src/adapters/postgres/migrator.js';
 import { type Id, idToUuid } from '../../src/core/id.js';
 import { CreateApp } from '../../src/features/access/use-cases/create-app.use-case.js';
@@ -11,9 +11,9 @@ import {
   buildClaim,
   buildEvent,
   describeEventStoreContract,
+  noStep,
   TTL_MS,
 } from '../contract/event-store.contract.js';
-import { buildEndpoint } from '../contract/endpoint-store.contract.js';
 import { createTestDatabase } from './postgres-test-db.js';
 
 /** Số request song song trong các ca đồng thời, giống thực nghiệm khi lập kế hoạch. */
@@ -55,24 +55,13 @@ afterAll(async () => {
   await db.drop();
 });
 
-// Mỗi ca cần store rỗng: xóa app kéo theo xóa sự kiện, endpoint (CASCADE).
+// Mỗi ca cần store rỗng: xóa app kéo theo xóa sự kiện (CASCADE).
 describeEventStoreContract('postgres', async () => {
   await pool.query('TRUNCATE apps CASCADE');
-  const endpoints = new PostgresEndpointStore(pool);
   return {
     store: new PostgresEventStore(pool),
+    contracts: new PostgresEventContracts(pool),
     createApp,
-    addEndpoint: async (appId, seed) => {
-      const endpoint = buildEndpoint(appId, {
-        customerId: seed.customerId,
-        eventTypes: seed.eventTypes,
-      });
-      await endpoints.insertWithinLimit(endpoint, 100);
-      const at = new Date();
-      if (seed.deleted) await endpoints.softDelete(appId, endpoint.id, at);
-      if (seed.disabled) await endpoints.disable(appId, endpoint.id, at);
-      return endpoint.id;
-    },
   };
 });
 
@@ -84,10 +73,13 @@ describe('PostgresEventStore idempotency under concurrency', () => {
     const outcomes = await Promise.all(
       Array.from({ length: CONCURRENT_REQUESTS }, () => {
         const event = buildEvent(appId);
-        return store.ingest({
-          event,
-          idempotency: buildClaim('k-same', 'hash-a', event.createdAt),
-        });
+        return store.ingest(
+          {
+            event,
+            idempotency: buildClaim('k-same', 'hash-a', event.createdAt),
+          },
+          noStep,
+        );
       }),
     );
 
@@ -107,10 +99,13 @@ describe('PostgresEventStore idempotency under concurrency', () => {
       Array.from({ length: CONCURRENT_REQUESTS }, (_, i) => {
         const event = buildEvent(appId);
         const hash = i % 2 === 0 ? 'hash-a' : 'hash-b';
-        return store.ingest({
-          event,
-          idempotency: buildClaim('k-mixed', hash, event.createdAt),
-        });
+        return store.ingest(
+          {
+            event,
+            idempotency: buildClaim('k-mixed', hash, event.createdAt),
+          },
+          noStep,
+        );
       }),
     );
 
@@ -128,19 +123,25 @@ describe('PostgresEventStore idempotency under concurrency', () => {
     const store = new PostgresEventStore(pool);
     const appId = await createApp();
     const old = buildEvent(appId);
-    await store.ingest({
-      event: old,
-      idempotency: buildClaim('k-old', 'hash-a', old.createdAt),
-    });
+    await store.ingest(
+      {
+        event: old,
+        idempotency: buildClaim('k-old', 'hash-a', old.createdAt),
+      },
+      noStep,
+    );
 
     const later = new Date(old.createdAt.getTime() + TTL_MS + 3_600_000);
     const outcomes = await Promise.all(
       Array.from({ length: CONCURRENT_REQUESTS }, () => {
         const event = buildEvent(appId, { createdAt: later });
-        return store.ingest({
-          event,
-          idempotency: buildClaim('k-old', 'hash-a', later),
-        });
+        return store.ingest(
+          {
+            event,
+            idempotency: buildClaim('k-old', 'hash-a', later),
+          },
+          noStep,
+        );
       }),
     );
 

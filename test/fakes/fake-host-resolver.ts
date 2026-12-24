@@ -1,4 +1,4 @@
-import type { HostResolver } from '../../src/features/endpoints/ports/host-resolver.port.js';
+import type { HostResolver } from '../../src/core/host-check.js';
 
 /** Bộ phân giải giả: tên nào cũng ra `addresses` (mặc định một IP công cộng); đếm số lần gọi. */
 export class FakeHostResolver implements HostResolver {

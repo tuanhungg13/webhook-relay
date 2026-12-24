@@ -1,8 +1,5 @@
-import type { DeliveryStatus } from '../../../core/delivery-state.js';
 import type { Id } from '../../../core/id.js';
-
-/** Trạng thái delivery khai báo ở `core/delivery-state.ts`; xuất lại cho adapter và view cũ. */
-export type { DeliveryStatus };
+import type { TransactionStep } from '../../../platform/transaction.js';
 
 /** Một sự kiện mới sẵn sàng lưu; `id` và `createdAt` do use case sinh (DAT-22). */
 export interface NewEvent {
@@ -23,18 +20,9 @@ export interface EventSummary {
   createdAt: Date;
 }
 
-/** Delivery tóm tắt hiện trong chi tiết sự kiện. */
-export interface DeliverySummary {
-  id: Id<'delivery'>;
-  endpointId: Id<'endpoint'>;
-  status: DeliveryStatus;
-  attemptCount: number;
-}
-
-/** Sự kiện đầy đủ kèm payload và delivery tóm tắt (cũ nhất trước). */
-export interface EventDetail extends EventSummary {
+/** Sự kiện đầy đủ kèm payload. */
+export interface EventRecord extends EventSummary {
   payload: unknown;
-  deliveries: DeliverySummary[];
 }
 
 /**
@@ -49,12 +37,12 @@ export interface IdempotencyClaim {
 
 /**
  * Kết quả nhận một sự kiện:
- * - `'created'`: đã lưu sự kiện, `deliveryCount` delivery được tạo cho endpoint khớp;
+ * - `'created'`: đã lưu sự kiện, và việc kèm theo (`onCreated`) đã chạy xong;
  * - `'duplicate'`: khóa đã có với cùng nội dung; trả sự kiện cũ, không ghi gì thêm;
  * - `'conflict'`: khóa đã có nhưng nội dung khác; không ghi gì.
  */
 export type IngestOutcome =
-  | { status: 'created'; deliveryCount: number }
+  | { status: 'created' }
   | { status: 'duplicate'; eventId: Id<'event'>; createdAt: Date }
   | { status: 'conflict' };
 
@@ -74,20 +62,20 @@ export interface EventListQuery {
  */
 export interface EventStore {
   /**
-   * Lưu sự kiện trong MỘT transaction: khóa idempotency (nếu có) → sự kiện → delivery `pending`
-   * cho mỗi endpoint của (app, customer) chưa xóa, chưa vô hiệu hóa, có `type` trong
-   * `event_types` (ING-02, DIS-03). Không có endpoint nào khớp vẫn lưu sự kiện (API-20).
+   * Lưu sự kiện trong MỘT transaction: khóa idempotency (nếu có) → sự kiện → `onCreated`
+   * (ING-02). `onCreated` chỉ chạy khi sự kiện là mới; nó ném lỗi thì sự kiện và khóa cũng bị
+   * hủy, lỗi được ném tiếp ra ngoài.
    *
    * Phải đúng khi nhiều lời gọi cùng khóa chạy đồng thời: đúng một lời gọi được `'created'`,
    * các lời gọi còn lại `'duplicate'` hoặc `'conflict'`, không lời gọi nào lỗi (ING-03.5).
    */
-  ingest(input: {
-    event: NewEvent;
-    idempotency: IdempotencyClaim | null;
-  }): Promise<IngestOutcome>;
+  ingest(
+    input: { event: NewEvent; idempotency: IdempotencyClaim | null },
+    onCreated: TransactionStep,
+  ): Promise<IngestOutcome>;
 
-  /** Đọc sự kiện đầy đủ kèm delivery tóm tắt. */
-  findById(appId: Id<'app'>, id: Id<'event'>): Promise<EventDetail | null>;
+  /** Đọc sự kiện đầy đủ kèm payload. */
+  findById(appId: Id<'app'>, id: Id<'event'>): Promise<EventRecord | null>;
 
   /**
    * Danh sách mới nhất trước (thời gian tạo giảm dần, ID giảm dần). `afterId` phải là sự kiện

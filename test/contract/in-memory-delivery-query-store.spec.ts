@@ -10,13 +10,9 @@ describeDeliveryQueryStoreContract('in-memory', () => {
   const store = new InMemoryDeliveryQueryStore();
   return Promise.resolve({
     store,
-    appId: newId('app', BASE.getTime()),
-    otherAppId: newId('app', BASE.getTime()),
-    addEndpoint: (appId) => {
-      const id = newId('endpoint', BASE.getTime());
-      store.endpointApps.set(id, appId);
-      return Promise.resolve(id);
-    },
+    eventDeliveries: store,
+    insertPending: (deliveries) => store.insertPending(deliveries),
+    addEndpoint: () => Promise.resolve(newId('endpoint', BASE.getTime())),
     addEvent: () => Promise.resolve(newId('event', BASE.getTime())),
     addDelivery: (seed) => {
       const createdAt = seed.createdAt ?? BASE;

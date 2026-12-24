@@ -1,18 +1,17 @@
 import type pg from 'pg';
-import { type Id, idFromUuid, idToUuid } from '../../core/id.js';
-import type { DeliveryDecision } from '../../core/retry-policy.js';
-import {
-  type ClaimDueInput,
-  type ClaimedDelivery,
-  type DeliveryStore,
-  type DeliveryTarget,
-  type FailForEndpointInput,
-  type GuardedWriteResult,
-  maxExpiredInBatch,
-  type NewAttempt,
-  type RecordAttemptInput,
-} from '../../features/delivery/ports/delivery-store.port.js';
-import { withTransaction } from './transaction.js';
+import { maxExpiredInBatch } from '../../../core/claim-batch.js';
+import { type Id, idFromUuid, idToUuid } from '../../../core/id.js';
+import type {
+  ClaimDueInput,
+  ClaimedDelivery,
+  DeliveryStore,
+  FailForEndpointInput,
+  GuardedWriteResult,
+  NewAttempt,
+  RecordAttemptInput,
+} from '../../../features/delivery/ports/delivery-store.port.js';
+import type { TransactionStep } from '../../../platform/transaction.js';
+import { toTransaction, withTransaction } from '../transaction.js';
 
 /** Một dòng `deliveries` vừa giành quyền, như `RETURNING` trả về. */
 interface ClaimRow {
@@ -21,20 +20,6 @@ interface ClaimRow {
   endpoint_id: string;
   lease_token: string;
   attempt_count: number;
-}
-
-/** Sự kiện + endpoint của một delivery; `jsonb` được `pg` đọc sẵn thành giá trị JavaScript. */
-interface TargetRow {
-  event_id: string;
-  type: string;
-  created_at: Date;
-  payload: unknown;
-  url: string;
-  secret: string;
-  previous_secret: string | null;
-  previous_secret_expires_at: Date | null;
-  deleted_at: Date | null;
-  disabled_at: Date | null;
 }
 
 /**
@@ -95,41 +80,6 @@ export class PostgresDeliveryStore implements DeliveryStore {
     }));
   }
 
-  /**
-   * Đọc sự kiện + endpoint hiện tại (kể cả đã xóa mềm/tắt, để worker quyết định). Không thấy
-   * dòng nào là lỗi dữ liệu (khóa ngoại không cascade, DAT-40) nên ném lỗi.
-   */
-  async loadTarget(claim: ClaimedDelivery): Promise<DeliveryTarget> {
-    const { rows } = await this.pool.query<TargetRow>(
-      `SELECT e.id AS event_id, e.type, e.created_at, e.payload,
-         p.url, p.secret, p.previous_secret, p.previous_secret_expires_at,
-         p.deleted_at, p.disabled_at
-       FROM deliveries d
-       JOIN events e ON e.id = d.event_id
-       JOIN endpoints p ON p.id = d.endpoint_id
-       WHERE d.id = $1`,
-      [idToUuid(claim.id)],
-    );
-    const row = rows[0];
-    if (!row) throw new Error(`delivery ${claim.id} has no event or endpoint`);
-    return {
-      event: {
-        id: idFromUuid('event', row.event_id),
-        type: row.type,
-        createdAt: row.created_at,
-        payload: row.payload,
-      },
-      endpoint: {
-        url: row.url,
-        secret: row.secret,
-        previousSecret: row.previous_secret,
-        previousSecretExpiresAt: row.previous_secret_expires_at,
-        deletedAt: row.deleted_at,
-        disabledAt: row.disabled_at,
-      },
-    };
-  }
-
   /** Kết thúc `failed` vì endpoint đã xóa/tắt; giữ nguyên `attempt_count`, `last_error`. */
   async failForEndpoint(
     claim: ClaimedDelivery,
@@ -153,16 +103,17 @@ export class PostgresDeliveryStore implements DeliveryStore {
   recordAttempt(
     claim: ClaimedDelivery,
     input: RecordAttemptInput,
+    onRecorded: TransactionStep,
   ): Promise<GuardedWriteResult> {
     return withTransaction(this.pool, async (client) => {
       // 1. Cập nhật delivery có điều kiện mã giữ quyền
-      const endpointUuid = await updateDelivery(client, claim, input);
+      const stillOwned = await updateDelivery(client, claim, input);
       // 0 dòng: transaction chưa ghi gì, COMMIT rỗng tương đương ROLLBACK.
-      if (endpointUuid === null) return 'lease_lost';
+      if (!stillOwned) return 'lease_lost';
       // 2. Thêm attempt, số thứ tự tiếp nối lịch sử
       await insertAttempt(client, claim.id, input.attempt);
-      // 3. Cập nhật first_failure_at của endpoint nếu giá trị đổi
-      await updateFirstFailure(client, endpointUuid, input);
+      // 3. Việc của module khác, cùng thành công hoặc cùng hủy với hai bước trên
+      await onRecorded(toTransaction(client));
       return 'done';
     });
   }
@@ -170,24 +121,23 @@ export class PostgresDeliveryStore implements DeliveryStore {
 
 /**
  * Cập nhật delivery theo quyết định (bảng cập nhật của spec 07): tăng `attempt_count`, đặt
- * `last_error`, `gate_blocked_count` về 0; `next_attempt_at` chỉ đổi khi hẹn lại. Trả UUID
- * endpoint, hoặc `null` nếu mất quyền.
+ * `last_error`, `gate_blocked_count` về 0; `next_attempt_at` chỉ đổi khi hẹn lại. Trả
+ * `false` nếu mất quyền (0 dòng được cập nhật).
  */
 async function updateDelivery(
   client: pg.PoolClient,
   claim: ClaimedDelivery,
   input: RecordAttemptInput,
-): Promise<string | null> {
+): Promise<boolean> {
   const { decision, lastError, now } = input;
   // `$5 IS NULL` → giữ nguyên next_attempt_at (succeeded / failed).
-  const { rows } = await client.query<{ endpoint_id: string }>(
+  const { rowCount } = await client.query(
     `UPDATE deliveries
      SET status = $3, failed_reason = $4,
        next_attempt_at = COALESCE($5::timestamptz, next_attempt_at),
        attempt_count = attempt_count + 1, last_error = $6, gate_blocked_count = 0,
        lease_until = NULL, lease_token = NULL, updated_at = $7
-     WHERE id = $1 AND status = 'in_flight' AND lease_token = $2
-     RETURNING endpoint_id`,
+     WHERE id = $1 AND status = 'in_flight' AND lease_token = $2`,
     [
       idToUuid(claim.id),
       claim.leaseToken,
@@ -198,7 +148,7 @@ async function updateDelivery(
       now,
     ],
   );
-  return rows[0]?.endpoint_id ?? null;
+  return rowCount === 1;
 }
 
 /** Thêm attempt với số thứ tự = lớn nhất trong lịch sử + 1, kể cả qua replay (WRK-08). */
@@ -221,30 +171,5 @@ async function insertAttempt(
       attempt.responseSnippet,
       attempt.error,
     ],
-  );
-}
-
-/**
- * Cập nhật `first_failure_at` của endpoint, chỉ khi giá trị đổi (RTY-10): thất bại thì đặt nếu
- * đang rỗng, thành công thì xóa nếu đang có. Không ghi thừa để 200 delivery cùng endpoint
- * không tranh nhau khóa dòng endpoint mỗi lần.
- */
-async function updateFirstFailure(
-  client: pg.PoolClient,
-  endpointUuid: string,
-  input: { decision: DeliveryDecision; now: Date },
-): Promise<void> {
-  if (input.decision.status === 'succeeded') {
-    await client.query(
-      `UPDATE endpoints SET first_failure_at = NULL
-       WHERE id = $1 AND first_failure_at IS NOT NULL`,
-      [endpointUuid],
-    );
-    return;
-  }
-  await client.query(
-    `UPDATE endpoints SET first_failure_at = $2
-     WHERE id = $1 AND first_failure_at IS NULL`,
-    [endpointUuid, input.now],
   );
 }

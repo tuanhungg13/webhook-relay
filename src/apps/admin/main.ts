@@ -1,4 +1,4 @@
-import { PostgresAccessStore } from '../../adapters/postgres/access-store.js';
+import { PostgresAccessStore } from '../../adapters/postgres/access/access-store.js';
 import { createPool } from '../../adapters/postgres/pool.js';
 import { systemClock } from '../../platform/clock.js';
 import { loadDatabaseConfig } from '../../platform/config.js';

@@ -1,9 +1,9 @@
 import type pg from 'pg';
-import { type Id, idFromUuid, idToUuid } from '../../core/id.js';
+import { type Id, idFromUuid, idToUuid } from '../../../core/id.js';
 import type {
   AccessStore,
   ActiveApiKey,
-} from '../../features/access/ports/access-store.port.js';
+} from '../../../features/access/ports/access-store.port.js';
 
 /**
  * Hiện thực port `AccessStore` bằng Postgres: đọc/ghi bảng `apps` và `api_keys`.

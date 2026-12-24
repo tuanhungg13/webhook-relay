@@ -1,5 +1,5 @@
 import { lookup } from 'node:dns/promises';
-import type { HostResolver } from '../../features/endpoints/ports/host-resolver.port.js';
+import type { HostResolver } from '../../core/host-check.js';
 
 /** Thời hạn phân giải DNS (quyết định #8, `DNS_TIMEOUT`). */
 export const DNS_TIMEOUT_MS = 3000;

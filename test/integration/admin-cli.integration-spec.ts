@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { PostgresAccessStore } from '../../src/adapters/postgres/access-store.js';
+import { PostgresAccessStore } from '../../src/adapters/postgres/access/access-store.js';
 import { runMigrations } from '../../src/adapters/postgres/migrator.js';
 import { runAdminCli } from '../../src/apps/admin/admin-cli.js';
 import { hashApiKey } from '../../src/core/api-key.js';

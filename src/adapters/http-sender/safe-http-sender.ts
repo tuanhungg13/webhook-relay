@@ -2,9 +2,8 @@ import http from 'node:http';
 import https from 'node:https';
 import type { Socket } from 'node:net';
 import { validateEndpointUrl } from '../../core/endpoint-url.js';
-import { checkHost } from '../../core/host-check.js';
+import { checkHost, type HostResolver } from '../../core/host-check.js';
 import { type Cidr, isIpLiteral } from '../../core/ip-policy.js';
-import type { HostResolver } from '../../features/endpoints/ports/host-resolver.port.js';
 import type {
   SendOutcome,
   SendRequest,

@@ -1,11 +1,19 @@
 import type { Id } from '../../src/core/id.js';
 import type {
   AttemptRecord,
-  DeliveryDetail,
   DeliveryListQuery,
+  DeliveryPosition,
   DeliveryQueryStore,
   DeliverySummary,
 } from '../../src/features/delivery/ports/delivery-query-store.port.js';
+import type {
+  NewDeliveries,
+  PendingDeliveryStore,
+} from '../../src/features/delivery/ports/pending-delivery-store.port.js';
+import type {
+  EventDeliveries,
+  EventDelivery,
+} from '../../src/features/ingestion/contract/ingestion.contract.js';
 
 /** Một attempt đã lưu kèm delivery nó thuộc về. */
 export interface StoredAttempt {
@@ -14,46 +22,57 @@ export interface StoredAttempt {
 }
 
 /**
- * Bản giả của `DeliveryQueryStore` lưu trong bộ nhớ. Chạy qua cùng bộ contract test với bản
- * Postgres (ARCH-21). Test dựng dữ liệu bằng cách đẩy thẳng vào các mảng/map công khai; app của
- * delivery suy ra qua endpoint, như bảng `deliveries` không có cột `app_id`.
+ * Bản giả lưu trong bộ nhớ của phần tạo và đọc delivery (`PendingDeliveryStore`,
+ * `DeliveryQueryStore`, contract `EventDeliveries`). Chạy qua cùng bộ contract test với bản
+ * Postgres (ARCH-21). Test dựng dữ liệu bằng cách đẩy thẳng vào các mảng công khai. Không biết
+ * delivery thuộc app nào, y như bảng `deliveries`.
  */
-export class InMemoryDeliveryQueryStore implements DeliveryQueryStore {
-  /**
-   * Endpoint → app sở hữu. Sự kiện và endpoint của một delivery luôn cùng app (fan-out chỉ trong
-   * app), nên biết app của endpoint là đủ kiểm cả bộ lọc `eventId`.
-   */
-  readonly endpointApps = new Map<Id<'endpoint'>, Id<'app'>>();
+export class InMemoryDeliveryQueryStore
+  implements DeliveryQueryStore, PendingDeliveryStore, EventDeliveries
+{
   /** Mọi delivery, không theo thứ tự nào. */
   readonly deliveries: DeliverySummary[] = [];
   /** Mọi attempt, không theo thứ tự nào. */
   readonly attempts: StoredAttempt[] = [];
 
-  /** Delivery của app kèm attempt theo `attemptNumber`; luôn trả bản sao như Postgres. */
-  findById(
-    appId: Id<'app'>,
-    id: Id<'delivery'>,
-  ): Promise<DeliveryDetail | null> {
-    const found = this.ofApp(appId).find((d) => d.id === id);
-    if (!found) return Promise.resolve(null);
-    const attempts = this.attempts
+  /** Thêm các delivery `pending` đến hạn ngay lúc tạo. */
+  insertPending({ eventId, createdAt, targets }: NewDeliveries): Promise<void> {
+    for (const { id, endpointId } of targets) {
+      this.deliveries.push({
+        id,
+        eventId,
+        endpointId,
+        status: 'pending',
+        failedReason: null,
+        attemptCount: 0,
+        nextAttemptAt: createdAt,
+        lastError: null,
+        createdAt,
+        updatedAt: createdAt,
+      });
+    }
+    return Promise.resolve();
+  }
+
+  /** Delivery theo ID; luôn trả bản sao như Postgres. */
+  findById(id: Id<'delivery'>): Promise<DeliverySummary | null> {
+    const found = this.deliveries.find((d) => d.id === id);
+    return Promise.resolve(found ? structuredClone(found) : null);
+  }
+
+  /** Attempt của delivery, theo `attemptNumber`. */
+  listAttempts(id: Id<'delivery'>): Promise<AttemptRecord[]> {
+    const found = this.attempts
       .filter((a) => a.deliveryId === id)
       .map((a) => a.attempt)
       .sort((a, b) => a.attemptNumber - b.attemptNumber);
-    return Promise.resolve(structuredClone({ ...found, attempts }));
+    return Promise.resolve(structuredClone(found));
   }
 
-  /** Lọc AND theo mọi điều kiện, mới nhất trước; cursor phải là delivery của app. */
-  list(
-    appId: Id<'app'>,
-    query: DeliveryListQuery,
-  ): Promise<DeliverySummary[] | 'invalid_cursor'> {
-    const ofApp = this.ofApp(appId);
-    const cursor = query.afterId
-      ? ofApp.find((d) => d.id === query.afterId)
-      : undefined;
-    if (query.afterId && !cursor) return Promise.resolve('invalid_cursor');
-    const found = ofApp
+  /** Lọc AND theo mọi điều kiện, mới nhất trước. */
+  list(query: DeliveryListQuery): Promise<DeliverySummary[]> {
+    const { after } = query;
+    const found = this.deliveries
       .filter(
         (d) =>
           (query.endpointId === undefined ||
@@ -62,18 +81,25 @@ export class InMemoryDeliveryQueryStore implements DeliveryQueryStore {
           (query.status === undefined || d.status === query.status) &&
           (query.failedReason === undefined ||
             d.failedReason === query.failedReason) &&
-          (!cursor || isBefore(d, cursor)),
+          (!after || isBefore(d, after)),
       )
       .sort((a, b) => (isBefore(a, b) ? 1 : -1))
       .slice(0, query.limit);
     return Promise.resolve(structuredClone(found));
   }
 
-  /** Các delivery có endpoint thuộc app `appId` (API-04). */
-  private ofApp(appId: Id<'app'>): DeliverySummary[] {
-    return this.deliveries.filter(
-      (d) => this.endpointApps.get(d.endpointId) === appId,
-    );
+  /** Delivery tóm tắt của sự kiện, cũ nhất trước. */
+  listByEvent(eventId: Id<'event'>): Promise<EventDelivery[]> {
+    const found = this.deliveries
+      .filter((d) => d.eventId === eventId)
+      .sort((a, b) => (a.id < b.id ? -1 : 1))
+      .map(({ id, endpointId, status, attemptCount }) => ({
+        id,
+        endpointId,
+        status,
+        attemptCount,
+      }));
+    return Promise.resolve(found);
   }
 }
 
@@ -81,7 +107,7 @@ export class InMemoryDeliveryQueryStore implements DeliveryQueryStore {
  * `a` cũ hơn `b` theo (thời gian tạo, ID): đúng thứ tự `ORDER BY created_at, id` của Postgres.
  * So chuỗi TypeID được vì bảng chữ base32 xếp đúng thứ tự giá trị.
  */
-function isBefore(a: DeliverySummary, b: DeliverySummary): boolean {
+function isBefore(a: DeliveryPosition, b: DeliveryPosition): boolean {
   const byTime = a.createdAt.getTime() - b.createdAt.getTime();
   return byTime !== 0 ? byTime < 0 : a.id < b.id;
 }

@@ -6,9 +6,6 @@ import {
   describeDeliveryStoreContract,
   httpAttempt,
   NOW,
-  SEED_ENDPOINT,
-  SEED_EVENT,
-  SEED_GONE_AT,
 } from './delivery-store.contract.js';
 
 describeDeliveryStoreContract('in-memory', () => {
@@ -16,21 +13,12 @@ describeDeliveryStoreContract('in-memory', () => {
   return Promise.resolve({
     store,
     addDelivery: (seed = {}) => {
-      const eventId = newId('event', SEED_EVENT.createdAt.getTime());
-      const endpointId = newId('endpoint', NOW.getTime());
       const id = newId('delivery', NOW.getTime());
-      store.events.set(eventId, { id: eventId, ...SEED_EVENT });
-      store.endpoints.set(endpointId, {
-        ...SEED_ENDPOINT,
-        deletedAt: seed.endpoint === 'deleted' ? SEED_GONE_AT : null,
-        disabledAt: seed.endpoint === 'disabled' ? SEED_GONE_AT : null,
-        firstFailureAt: null,
-      });
       const inFlight = seed.status === 'in_flight';
       store.deliveries.set(id, {
         id,
-        eventId,
-        endpointId,
+        eventId: newId('event', NOW.getTime()),
+        endpointId: newId('endpoint', NOW.getTime()),
         status: seed.status ?? 'pending',
         failedReason: null,
         attemptCount: seed.attemptCount ?? 0,
@@ -76,11 +64,6 @@ describeDeliveryStoreContract('in-memory', () => {
             responseSnippet: a.responseSnippet,
             durationMs: a.durationMs,
           })),
-      ),
-    firstFailureAt: (id) =>
-      Promise.resolve(
-        store.endpoints.get(store.deliveries.get(id)!.endpointId)!
-          .firstFailureAt,
       ),
   });
 });

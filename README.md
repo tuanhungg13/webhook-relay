@@ -30,8 +30,8 @@ Node.js ≥ 24.15, pnpm.
 | `pnpm install` | Cài dependency |
 | `APP_ENV=development DATABASE_URL=postgres://whr:whr@localhost:5432/whr pnpm start:dev` | Chạy tiến trình `api` ở chế độ watch (cần Postgres) |
 | `pnpm build` · `APP_ENV=… DATABASE_URL=… pnpm start:prod` | Build và chạy bản build |
-| `pnpm check` | Typecheck + lint + lint ranh giới kiến trúc + unit test + e2e |
-| `pnpm lint:arch` | Chỉ kiểm tra ranh giới kiến trúc (ARCH-20) |
+| `pnpm check` | Typecheck + lint + lint ranh giới kiến trúc + unit test (gồm test quyền sở hữu bảng) + e2e |
+| `pnpm lint:arch` | Chỉ kiểm tra ranh giới import giữa các khu vực và module (ARCH-12, ARCH-20) |
 | `pnpm db:up` · `pnpm db:down` | Bật / tắt Postgres local (`deploy/compose.yaml`) |
 | `DATABASE_URL=postgres://whr:whr@localhost:5432/whr pnpm db:migrate` | Build rồi chạy migration |
 | `pnpm test:integration` | Integration test trên Postgres thật (cần `pnpm db:up`) |

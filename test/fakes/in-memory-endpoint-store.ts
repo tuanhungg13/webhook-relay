@@ -1,5 +1,13 @@
 import type { Id } from '../../src/core/id.js';
 import type {
+  EndpointHealth,
+  EndpointOwnership,
+  EndpointSubscriptions,
+  EndpointTarget,
+  EndpointTargets,
+  SubscriptionQuery,
+} from '../../src/features/endpoints/contract/endpoints.contract.js';
+import type {
   Endpoint,
   EndpointListQuery,
   EndpointPatch,
@@ -12,13 +20,21 @@ interface StoredEndpoint extends Endpoint {
 }
 
 /**
- * Bản giả của `EndpointStore` lưu trong bộ nhớ, dùng cho test không cần Postgres.
- * Chạy qua cùng bộ contract test với bản Postgres (ARCH-21).
+ * Bản giả của module endpoints lưu trong bộ nhớ, dùng cho test không cần Postgres: vừa là
+ * `EndpointStore`, vừa là mọi contract mở cho module khác. Chạy qua cùng các bộ contract test với
+ * bản Postgres (ARCH-21).
  *
  * Luôn trả BẢN SAO (`structuredClone`) như Postgres trả dòng mới mỗi lần đọc: bên gọi sửa
  * object nhận được không làm đổi dữ liệu đã lưu.
  */
-export class InMemoryEndpointStore implements EndpointStore {
+export class InMemoryEndpointStore
+  implements
+    EndpointStore,
+    EndpointSubscriptions,
+    EndpointTargets,
+    EndpointHealth,
+    EndpointOwnership
+{
   private readonly rows = new Map<Id<'endpoint'>, StoredEndpoint>();
 
   /** Đếm endpoint chưa xóa của (app, customer); đủ `max` thì từ chối. Một luồng nên không cần khóa. */
@@ -129,6 +145,54 @@ export class InMemoryEndpointStore implements EndpointStore {
       updatedAt: rotation.at,
     });
     return Promise.resolve(toEndpoint(row));
+  }
+
+  /** ID endpoint còn hoạt động của (app, customer) có đăng ký loại sự kiện. */
+  findSubscribed(query: SubscriptionQuery): Promise<Id<'endpoint'>[]> {
+    const found = [...this.rows.values()].filter(
+      (row) =>
+        row.appId === query.appId &&
+        row.customerId === query.customerId &&
+        row.deletedAt === null &&
+        row.disabledAt === null &&
+        row.eventTypes.includes(query.type),
+    );
+    return Promise.resolve(found.map((row) => row.id));
+  }
+
+  /** Đích gửi hiện tại, kể cả đã xóa mềm hay bị vô hiệu hóa. */
+  findTarget(id: Id<'endpoint'>): Promise<EndpointTarget | null> {
+    const row = this.rows.get(id);
+    if (!row) return Promise.resolve(null);
+    return Promise.resolve(
+      structuredClone({
+        url: row.url,
+        secret: row.secret,
+        previousSecret: row.previousSecret,
+        previousSecretExpiresAt: row.previousSecretExpiresAt,
+        deletedAt: row.deletedAt,
+        disabledAt: row.disabledAt,
+      }),
+    );
+  }
+
+  /** Thất bại thì giữ mốc lỗi đầu tiên, thành công thì xóa mốc. */
+  recordOutcome(
+    id: Id<'endpoint'>,
+    outcome: { succeeded: boolean; at: Date },
+  ): Promise<void> {
+    const row = this.rows.get(id);
+    if (row) {
+      row.firstFailureAt = outcome.succeeded
+        ? null
+        : (row.firstFailureAt ?? outcome.at);
+    }
+    return Promise.resolve();
+  }
+
+  /** Endpoint có thuộc app không, tính cả endpoint đã xóa mềm. */
+  endpointBelongsToApp(appId: Id<'app'>, id: Id<'endpoint'>): Promise<boolean> {
+    return Promise.resolve(this.rows.get(id)?.appId === appId);
   }
 
   /** Dòng chưa xóa mềm thuộc `appId`, hoặc undefined. */

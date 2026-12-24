@@ -9,6 +9,8 @@ import type {
   DeliveryQueryStore,
   DeliverySummary,
 } from '../../src/features/delivery/ports/delivery-query-store.port.js';
+import type { NewDeliveries } from '../../src/features/delivery/ports/pending-delivery-store.port.js';
+import type { EventDeliveries } from '../../src/features/ingestion/contract/ingestion.contract.js';
 
 /** Mốc thời gian gốc của các ca test; delivery dựng cách mốc này vài giây. */
 export const BASE = new Date('2026-10-08T10:00:00Z');
@@ -19,7 +21,7 @@ export const atSecond = (s: number) => new Date(BASE.getTime() + s * 1_000);
 /** Một delivery mà test cần dựng; trường bỏ trống lấy mặc định của harness. */
 export interface QueryDeliverySeed {
   endpointId: Id<'endpoint'>;
-  /** Mặc định: một sự kiện mới cùng app với endpoint. */
+  /** Mặc định: một sự kiện mới. */
   eventId?: Id<'event'>;
   /** Mặc định `pending`. */
   status?: DeliveryStatus;
@@ -34,18 +36,15 @@ export interface QueryDeliverySeed {
   lastError?: string | null;
 }
 
-/** Bản `DeliveryQueryStore` cần kiểm, kèm hai app và các hàm dựng dữ liệu. */
+/** Phần tạo và đọc delivery cần kiểm (cùng nhìn một dữ liệu), kèm các hàm dựng dữ liệu. */
 export interface DeliveryQueryStoreHarness {
   store: DeliveryQueryStore;
-  /** App đang hỏi. */
-  appId: Id<'app'>;
-  /** App khác, để kiểm không thấy dữ liệu của nhau (API-04). */
-  otherAppId: Id<'app'>;
-  addEndpoint: (
-    appId: Id<'app'>,
-    options?: { deleted?: boolean },
-  ) => Promise<Id<'endpoint'>>;
-  addEvent: (appId: Id<'app'>) => Promise<Id<'event'>>;
+  /** Contract mà delivery hiện thực cho module ingestion. */
+  eventDeliveries: EventDeliveries;
+  /** `PendingDeliveryStore.insertPending` chạy trong một transaction đã commit. */
+  insertPending: (deliveries: NewDeliveries) => Promise<void>;
+  addEndpoint: () => Promise<Id<'endpoint'>>;
+  addEvent: () => Promise<Id<'event'>>;
   /** Dựng delivery, trả delivery đúng như store phải đọc ra. */
   addDelivery: (seed: QueryDeliverySeed) => Promise<DeliverySummary>;
   addAttempt: (
@@ -77,8 +76,9 @@ export function newestFirst(a: DeliverySummary, b: DeliverySummary): number {
 }
 
 /**
- * Bộ contract test của port `DeliveryQueryStore` (ARCH-21): bản Postgres và bản giả in-memory
- * chạy đúng các ca này. `setup` được gọi trước mỗi ca và phải trả về store RỖNG (chỉ có hai app).
+ * Bộ contract test của các port tạo và đọc delivery (ARCH-21): bản Postgres và bản giả in-memory
+ * chạy đúng các ca này. `setup` được gọi trước mỗi ca và phải trả về store RỖNG. Kiểm quyền app
+ * không nằm ở đây mà ở use case (ARCH-18).
  */
 export function describeDeliveryQueryStoreContract(
   name: string,
@@ -86,21 +86,18 @@ export function describeDeliveryQueryStoreContract(
 ): void {
   describe(`DeliveryQueryStore contract: ${name}`, () => {
     let h: DeliveryQueryStoreHarness;
-    /** Danh sách của app đang hỏi; trả mảng ID, ném lỗi nếu ra `invalid_cursor`. */
-    const listIds = async (query: DeliveryListQuery) => {
-      const found = await h.store.list(h.appId, query);
-      if (found === 'invalid_cursor') throw new Error('invalid_cursor');
-      return found.map((d) => d.id);
-    };
+    /** Danh sách theo `query`, chỉ lấy ID. */
+    const listIds = async (query: DeliveryListQuery) =>
+      (await h.store.list(query)).map((d) => d.id);
     /** Đi hết các trang `limit` phần tử, nối ID lại theo thứ tự. */
     const walkPages = async (query: DeliveryListQuery) => {
       const ids: Id<'delivery'>[] = [];
-      let afterId: Id<'delivery'> | undefined;
+      let after: DeliverySummary | undefined;
       for (;;) {
-        const page = await listIds({ ...query, afterId });
-        ids.push(...page);
+        const page = await h.store.list({ ...query, after });
+        ids.push(...page.map((d) => d.id));
         if (page.length < query.limit) return ids;
-        afterId = page.at(-1);
+        after = page.at(-1);
       }
     };
 
@@ -112,8 +109,8 @@ export function describeDeliveryQueryStoreContract(
       await h.cleanup?.();
     });
 
-    it('DC1: findById returns every field and attempts oldest first; another app gets null', async () => {
-      const endpointId = await h.addEndpoint(h.appId);
+    it('DC1: findById returns every field, listAttempts the attempts oldest first', async () => {
+      const endpointId = await h.addEndpoint();
       const delivery = await h.addDelivery({
         endpointId,
         status: 'failed',
@@ -129,21 +126,21 @@ export function describeDeliveryQueryStoreContract(
       ];
       for (const attempt of attempts) await h.addAttempt(delivery.id, attempt);
 
-      const found = await h.store.findById(h.appId, delivery.id);
-      expect(found).toEqual({
-        ...delivery,
-        attempts: [attempts[1], attempts[0], attempts[2]],
-      });
-      expect(await h.store.findById(h.otherAppId, delivery.id)).toBeNull();
-      expect(
-        await h.store.findById(h.appId, newId('delivery', BASE.getTime())),
-      ).toBeNull();
+      expect(await h.store.findById(delivery.id)).toEqual(delivery);
+      expect(await h.store.listAttempts(delivery.id)).toEqual([
+        attempts[1],
+        attempts[0],
+        attempts[2],
+      ]);
+      const unknown = newId('delivery', BASE.getTime());
+      expect(await h.store.findById(unknown)).toBeNull();
+      expect(await h.store.listAttempts(unknown)).toEqual([]);
     });
 
     it('DC2: filters by event, endpoint, both, status and failed_reason (AND), newest first', async () => {
-      const ep1 = await h.addEndpoint(h.appId);
-      const ep2 = await h.addEndpoint(h.appId);
-      const event = await h.addEvent(h.appId);
+      const ep1 = await h.addEndpoint();
+      const ep2 = await h.addEndpoint();
+      const event = await h.addEvent();
       const e1 = await h.addDelivery({
         endpointId: ep1,
         eventId: event,
@@ -201,7 +198,7 @@ export function describeDeliveryQueryStoreContract(
     });
 
     it('DC3: paging through mixed statuses and equal timestamps gives every delivery once, in order', async () => {
-      const endpointId = await h.addEndpoint(h.appId);
+      const endpointId = await h.addEndpoint();
       const statuses: DeliveryStatus[] = [
         'succeeded',
         'pending',
@@ -234,56 +231,35 @@ export function describeDeliveryQueryStoreContract(
       );
     });
 
-    it('DC4: another app sees nothing; its delivery as cursor is invalid', async () => {
-      const mine = await h.addEndpoint(h.appId);
-      const theirs = await h.addEndpoint(h.otherAppId);
-      const theirEvent = await h.addEvent(h.otherAppId);
-      const their = await h.addDelivery({
-        endpointId: theirs,
-        eventId: theirEvent,
-      });
-      await h.addDelivery({ endpointId: mine });
-
-      expect(await listIds({ endpointId: theirs, limit: 10 })).toEqual([]);
-      expect(await listIds({ eventId: theirEvent, limit: 10 })).toEqual([]);
-      expect(
-        await listIds({
-          endpointId: newId('endpoint', BASE.getTime()),
-          limit: 10,
-        }),
-      ).toEqual([]);
-      expect(
-        await h.store.list(h.appId, {
-          endpointId: mine,
-          afterId: their.id,
-          limit: 10,
-        }),
-      ).toBe('invalid_cursor');
-      expect(
-        await h.store.list(h.appId, {
-          endpointId: mine,
-          afterId: newId('delivery', BASE.getTime()),
-          limit: 10,
-        }),
-      ).toBe('invalid_cursor');
-    });
-
-    it('DC5: deliveries of a soft-deleted endpoint stay readable and listable', async () => {
-      const endpointId = await h.addEndpoint(h.appId, { deleted: true });
-      const delivery = await h.addDelivery({
+    it('DC4: insertPending creates due deliveries that listByEvent returns oldest first', async () => {
+      const endpointIds = [await h.addEndpoint(), await h.addEndpoint()];
+      const eventId = await h.addEvent();
+      const targets = endpointIds.map((endpointId, i) => ({
+        id: newId('delivery', atSecond(i).getTime()),
         endpointId,
-        status: 'failed',
-        failedReason: 'endpoint_deleted',
-      });
+      }));
 
-      expect(await h.store.findById(h.appId, delivery.id)).toEqual({
-        ...delivery,
-        attempts: [],
+      expect(await h.eventDeliveries.listByEvent(eventId)).toEqual([]);
+      await h.insertPending({ eventId, createdAt: BASE, targets });
+
+      expect(await h.eventDeliveries.listByEvent(eventId)).toEqual(
+        targets.map((target) => ({
+          ...target,
+          status: 'pending',
+          attemptCount: 0,
+        })),
+      );
+      expect(await h.store.findById(targets[0]!.id)).toEqual({
+        ...targets[0],
+        eventId,
+        status: 'pending',
+        failedReason: null,
+        attemptCount: 0,
+        nextAttemptAt: BASE,
+        lastError: null,
+        createdAt: BASE,
+        updatedAt: BASE,
       });
-      expect(await listIds({ endpointId, limit: 10 })).toEqual([delivery.id]);
-      expect(await listIds({ eventId: delivery.eventId, limit: 10 })).toEqual([
-        delivery.id,
-      ]);
     });
   });
 }

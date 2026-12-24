@@ -1,5 +1,6 @@
 import type { Id } from '../../../core/id.js';
 import type { DeliveryDecision } from '../../../core/retry-policy.js';
+import type { TransactionStep } from '../../../platform/transaction.js';
 import type { SendOutcome } from './webhook-sender.port.js';
 
 /**
@@ -13,22 +14,6 @@ export interface ClaimedDelivery {
   endpointId: Id<'endpoint'>;
   leaseToken: string;
   attemptCount: number;
-}
-
-/**
- * Dữ liệu cần để gửi một delivery: sự kiện và endpoint ở trạng thái HIỆN TẠI (WRK-06).
- * Khai báo riêng ở feature delivery, không import feature endpoints (ARCH-12).
- */
-export interface DeliveryTarget {
-  event: { id: Id<'event'>; type: string; createdAt: Date; payload: unknown };
-  endpoint: {
-    url: string;
-    secret: string;
-    previousSecret: string | null;
-    previousSecretExpiresAt: Date | null;
-    deletedAt: Date | null;
-    disabledAt: Date | null;
-  };
 }
 
 /** Nhãn lỗi của một attempt không có mã HTTP (cột `attempts.error`). */
@@ -56,12 +41,6 @@ export type GuardedWriteResult = 'done' | 'lease_lost';
 /** Lý do kết thúc delivery khi endpoint không còn nhận được (spec 07 bước 2). */
 export type EndpointGoneReason = 'endpoint_deleted' | 'endpoint_disabled';
 
-/**
- * Phần tối đa của một lô dành cho delivery hết lease (D-23): phần còn lại dành cho delivery
- * đến hạn, để tin độc quay vòng không bỏ đói delivery mới.
- */
-const EXPIRED_LEASE_BATCH_SHARE = 0.5;
-
 /** Đầu vào của `claimDue`: "bây giờ", hạn lease mới, số delivery tối đa. */
 export interface ClaimDueInput {
   now: Date;
@@ -87,29 +66,23 @@ export interface RecordAttemptInput {
 export interface DeliveryStore {
   /**
    * Giành quyền tối đa `limit` delivery: `pending` đã đến hạn (sớm tối đa 1 giây) và `in_flight`
-   * đã quá lease (worker cũ chết); delivery hết lease chiếm tối đa `EXPIRED_LEASE_BATCH_SHARE`
-   * lô (làm tròn lên). Mỗi delivery nhận `lease_until = leaseUntil` và mã giữ quyền mới.
+   * đã quá lease (worker cũ chết); delivery hết lease chiếm tối đa
+   * `maxExpiredInBatch(limit)` chỗ. Mỗi delivery nhận `lease_until = leaseUntil` và mã giữ quyền mới.
    */
   claimDue(input: ClaimDueInput): Promise<ClaimedDelivery[]>;
-  /** Nạp sự kiện và endpoint hiện tại của delivery; thiếu dữ liệu là lỗi dữ liệu nên ném lỗi. */
-  loadTarget(claim: ClaimedDelivery): Promise<DeliveryTarget>;
   /** Kết thúc delivery `failed` vì endpoint đã xóa / bị vô hiệu hóa; không ghi attempt. */
   failForEndpoint(
     claim: ClaimedDelivery,
     input: FailForEndpointInput,
   ): Promise<GuardedWriteResult>;
   /**
-   * Ghi attempt (số thứ tự tiếp nối lịch sử, WRK-08) và cập nhật delivery theo `decision`, tăng
-   * `attempt_count`, cập nhật `first_failure_at` của endpoint (RTY-10), tất cả trong một
-   * transaction. Mất quyền thì không ghi gì.
+   * Ghi attempt (số thứ tự tiếp nối lịch sử, WRK-08), cập nhật delivery theo `decision`, tăng
+   * `attempt_count`, rồi chạy `onRecorded`, tất cả trong một transaction. Mất quyền thì không ghi
+   * gì và không chạy `onRecorded`; `onRecorded` ném lỗi thì hủy hết và ném tiếp lỗi đó.
    */
   recordAttempt(
     claim: ClaimedDelivery,
     input: RecordAttemptInput,
+    onRecorded: TransactionStep,
   ): Promise<GuardedWriteResult>;
-}
-
-/** Số delivery hết lease tối đa trong một lô `limit` (D-23); dùng chung cho mọi bản store. */
-export function maxExpiredInBatch(limit: number): number {
-  return Math.ceil(limit * EXPIRED_LEASE_BATCH_SHARE);
 }

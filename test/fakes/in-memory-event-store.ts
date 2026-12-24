@@ -1,29 +1,20 @@
-import { type Id, newId } from '../../src/core/id.js';
+import type { Id } from '../../src/core/id.js';
 import type {
-  DeliverySummary,
-  EventDetail,
+  EventContent,
+  EventContents,
+  EventOwnership,
+} from '../../src/features/ingestion/contract/ingestion.contract.js';
+import type {
   EventListQuery,
+  EventRecord,
   EventStore,
   EventSummary,
   IdempotencyClaim,
   IngestOutcome,
   NewEvent,
 } from '../../src/features/ingestion/ports/event-store.port.js';
-
-/** Endpoint mà bản giả biết để fan-out: chỉ các trường fan-out cần. */
-export interface FakeEndpoint {
-  id: Id<'endpoint'>;
-  appId: Id<'app'>;
-  customerId: string;
-  eventTypes: string[];
-  deleted: boolean;
-  disabled: boolean;
-}
-
-/** Một sự kiện đã lưu cùng các delivery của nó. */
-interface StoredEvent extends NewEvent {
-  deliveries: DeliverySummary[];
-}
+import type { TransactionStep } from '../../src/platform/transaction.js';
+import { FAKE_TX } from './fake-transaction.js';
 
 /** Một khóa idempotency đã lưu. */
 interface StoredKey {
@@ -33,72 +24,68 @@ interface StoredKey {
 }
 
 /**
- * Bản giả của `EventStore` lưu trong bộ nhớ, dùng cho test không cần Postgres. Chạy qua cùng bộ
- * contract test với bản Postgres (ARCH-21).
+ * Bản giả của module ingestion lưu trong bộ nhớ, dùng cho test không cần Postgres: vừa là
+ * `EventStore`, vừa là các contract mở cho module khác. Chạy qua cùng các bộ contract test với
+ * bản Postgres (ARCH-21).
  *
- * Không có bảng endpoint thật nên test thêm endpoint bằng `addEndpoint`. Luôn trả BẢN SAO
- * (`structuredClone`) như Postgres trả dòng mới mỗi lần đọc.
+ * Luôn trả BẢN SAO (`structuredClone`) như Postgres trả dòng mới mỗi lần đọc.
  */
-export class InMemoryEventStore implements EventStore {
-  private readonly events = new Map<Id<'event'>, StoredEvent>();
+export class InMemoryEventStore
+  implements EventStore, EventContents, EventOwnership
+{
+  private readonly events = new Map<Id<'event'>, NewEvent>();
   private readonly keys = new Map<string, StoredKey>();
-  private readonly endpoints: FakeEndpoint[] = [];
 
-  /** Cho bản giả biết một endpoint để các sự kiện sau fan-out tới. */
-  addEndpoint(endpoint: FakeEndpoint): void {
-    this.endpoints.push(endpoint);
-  }
-
-  /** Ghi khóa (nếu có) → sự kiện → delivery, y như một transaction của bản Postgres. */
-  ingest(input: {
-    event: NewEvent;
-    idempotency: IdempotencyClaim | null;
-  }): Promise<IngestOutcome> {
+  /**
+   * Khóa (nếu có) → sự kiện → `onCreated`, y như một transaction của bản Postgres. Bộ nhớ không
+   * hủy được, nên `onCreated` chạy TRƯỚC khi ghi: nó ném lỗi thì chưa có gì được lưu.
+   */
+  async ingest(
+    input: { event: NewEvent; idempotency: IdempotencyClaim | null },
+    onCreated: TransactionStep,
+  ): Promise<IngestOutcome> {
     const { event, idempotency } = input;
+    const mapKey = `${event.appId}|${idempotency?.key}`;
     if (idempotency) {
-      const mapKey = `${event.appId}|${idempotency.key}`;
       const existing = this.keys.get(mapKey);
       // Giống `WHERE created_at < expiresBefore` của Postgres: chỉ khóa còn hạn mới chặn.
       if (existing && existing.createdAt >= idempotency.expiresBefore) {
-        return Promise.resolve(this.classify(existing, idempotency));
+        return this.classify(existing, idempotency);
       }
+    }
+    await onCreated(FAKE_TX);
+    if (idempotency) {
       this.keys.set(mapKey, {
         eventId: event.id,
         requestHash: idempotency.requestHash,
         createdAt: event.createdAt,
       });
     }
-    const deliveries = this.endpoints
-      .filter(
-        (endpoint) =>
-          endpoint.appId === event.appId &&
-          endpoint.customerId === event.customerId &&
-          !endpoint.deleted &&
-          !endpoint.disabled &&
-          endpoint.eventTypes.includes(event.type),
-      )
-      .map<DeliverySummary>((endpoint) => ({
-        id: newId('delivery', event.createdAt.getTime()),
-        endpointId: endpoint.id,
-        status: 'pending',
-        attemptCount: 0,
-      }));
-    this.events.set(event.id, { ...structuredClone(event), deliveries });
-    return Promise.resolve({
-      status: 'created',
-      deliveryCount: deliveries.length,
-    });
+    this.events.set(event.id, structuredClone(event));
+    return { status: 'created' };
   }
 
-  /** Đọc sự kiện của app kèm delivery. */
-  findById(appId: Id<'app'>, id: Id<'event'>): Promise<EventDetail | null> {
+  /** Đọc sự kiện của app kèm payload. */
+  findById(appId: Id<'app'>, id: Id<'event'>): Promise<EventRecord | null> {
     const stored = this.events.get(id);
     if (!stored || stored.appId !== appId) return Promise.resolve(null);
     return Promise.resolve({
       ...toSummary(stored),
       payload: structuredClone(stored.payload),
-      deliveries: structuredClone(stored.deliveries),
     });
+  }
+
+  /** Nội dung để gửi webhook; không kiểm app, như bản Postgres. */
+  findContent(id: Id<'event'>): Promise<EventContent | null> {
+    const stored = this.events.get(id);
+    if (!stored) return Promise.resolve(null);
+    const { type, createdAt, payload } = stored;
+    return Promise.resolve(structuredClone({ id, type, createdAt, payload }));
+  }
+
+  /** Sự kiện có tồn tại và thuộc app không. */
+  eventBelongsToApp(appId: Id<'app'>, id: Id<'event'>): Promise<boolean> {
+    return Promise.resolve(this.events.get(id)?.appId === appId);
   }
 
   /**
@@ -143,7 +130,7 @@ function isBefore(a: NewEvent, b: NewEvent): boolean {
   return byTime !== 0 ? byTime < 0 : a.id < b.id;
 }
 
-/** Bỏ payload và delivery, chỉ giữ phần của danh sách. */
+/** Bỏ payload, chỉ giữ phần của danh sách. */
 function toSummary(event: NewEvent): EventSummary {
   return {
     id: event.id,

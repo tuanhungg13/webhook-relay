@@ -4,15 +4,18 @@ import {
   DELIVERY_STATUSES,
   type DeliveryFailedReason,
   type DeliveryStatus,
-} from '../../core/delivery-state.js';
-import { type Id, idFromUuid, idToUuid } from '../../core/id.js';
+} from '../../../core/delivery-state.js';
+import { type Id, idFromUuid, idToUuid } from '../../../core/id.js';
 import type {
   AttemptRecord,
-  DeliveryDetail,
   DeliveryListQuery,
   DeliveryQueryStore,
   DeliverySummary,
-} from '../../features/delivery/ports/delivery-query-store.port.js';
+} from '../../../features/delivery/ports/delivery-query-store.port.js';
+import type {
+  EventDeliveries,
+  EventDelivery,
+} from '../../../features/ingestion/contract/ingestion.contract.js';
 
 /** Các cột của `deliveries` mà App được xem; không có cột lease, cổng, trace (WRK-09). */
 const DELIVERY_COLUMNS = `id, event_id, endpoint_id, status, failed_reason, attempt_count,
@@ -46,106 +49,72 @@ interface AttemptRow {
   error: AttemptErrorLabel | null;
 }
 
-/** Vị trí cursor: (thời gian tạo, UUID) của delivery cuối trang trước. */
-interface CursorPosition {
-  createdAt: Date;
-  uuid: string;
-}
-
 /**
- * Hiện thực port `DeliveryQueryStore` bằng Postgres (bảng `deliveries`, `attempts`).
+ * Hiện thực port `DeliveryQueryStore` bằng Postgres (bảng `deliveries`, `attempts`), và contract
+ * `EventDeliveries` mà module ingestion cần khi hiện chi tiết sự kiện.
  *
- * Bảng `deliveries` không có cột `app_id`, nên mọi câu đọc kiểm app qua `endpoints.app_id`
- * (hoặc `events.app_id`); thiếu bước này thì App B đọc được delivery của App A (API-04).
- * Không lọc `endpoints.deleted_at`: delivery của endpoint đã xóa mềm vẫn phải tra được (spec 04).
+ * Bảng `deliveries` không có cột `app_id`, nên các câu ở đây KHÔNG kiểm app; use case kiểm qua
+ * contract của endpoints và ingestion (API-04, ARCH-18).
  */
-export class PostgresDeliveryQueryStore implements DeliveryQueryStore {
+export class PostgresDeliveryQueryStore
+  implements DeliveryQueryStore, EventDeliveries
+{
   constructor(private readonly pool: pg.Pool) {}
 
-  /** Đọc delivery của app, rồi các attempt theo `attempt_number` (chỉ mục UNIQUE có sẵn). */
-  async findById(
-    appId: Id<'app'>,
-    id: Id<'delivery'>,
-  ): Promise<DeliveryDetail | null> {
-    const found = await this.pool.query<DeliveryRow>(
-      `SELECT ${prefixed('d')} FROM deliveries d
-       JOIN endpoints p ON p.id = d.endpoint_id
-       WHERE d.id = $1 AND p.app_id = $2`,
-      [idToUuid(id), idToUuid(appId)],
+  /** Tra bằng khóa chính. */
+  async findById(id: Id<'delivery'>): Promise<DeliverySummary | null> {
+    const { rows } = await this.pool.query<DeliveryRow>(
+      `SELECT ${DELIVERY_COLUMNS} FROM deliveries WHERE id = $1`,
+      [idToUuid(id)],
     );
-    const row = found.rows[0];
-    if (!row) return null;
-    const attempts = await this.pool.query<AttemptRow>(
+    return rows[0] ? toSummary(rows[0]) : null;
+  }
+
+  /** Đọc theo thứ tự có sẵn của chỉ mục UNIQUE `(delivery_id, attempt_number)`. */
+  async listAttempts(id: Id<'delivery'>): Promise<AttemptRecord[]> {
+    const { rows } = await this.pool.query<AttemptRow>(
       `SELECT id, attempt_number, started_at, duration_ms, http_status, response_snippet, error
        FROM attempts WHERE delivery_id = $1 ORDER BY attempt_number`,
-      [row.id],
+      [idToUuid(id)],
     );
-    return { ...toSummary(row), attempts: attempts.rows.map(toAttempt) };
+    return rows.map(toAttempt);
   }
 
   /**
    * Danh sách mới nhất trước, phân trang kiểu keyset (lấy các dòng "nhỏ hơn" dòng cuối trang
-   * trước, không dùng OFFSET nên trang sâu vẫn nhanh). Không transaction: chỉ đọc, dữ liệu đổi
-   * giữa các câu trong vài ms là chấp nhận được.
+   * trước, không dùng OFFSET nên trang sâu vẫn nhanh). Theo sự kiện thì một câu; chỉ theo
+   * endpoint thì mỗi trạng thái một nhánh.
+   *
+   * Vị trí `query.after` truyền vào dưới dạng tham số: đặt câu tra cursor vào CTE rồi join thì
+   * Postgres không dùng nó để seek trên chỉ mục (đo ở lát 7, sự thật #4).
    */
-  async list(
-    appId: Id<'app'>,
-    query: DeliveryListQuery,
-  ): Promise<DeliverySummary[] | 'invalid_cursor'> {
-    // 1. Phạm vi không thuộc app → rỗng, giống hệt phạm vi chưa có delivery (quyết định #2).
-    if (!(await this.scopeBelongsToApp(appId, query))) return [];
-    // 2. Cursor tra bằng câu RIÊNG rồi truyền vào câu chính dưới dạng tham số: đặt vào CTE rồi
-    //    join thì Postgres không dùng nó để seek trên chỉ mục (đo ở lát 7, sự thật #4).
-    let cursor: CursorPosition | null = null;
-    if (query.afterId) {
-      cursor = await this.cursorPosition(appId, query.afterId);
-      if (!cursor) return 'invalid_cursor';
-    }
-    // 3. Câu chính: theo sự kiện thì một câu; chỉ theo endpoint thì mỗi trạng thái một nhánh.
+  async list(query: DeliveryListQuery): Promise<DeliverySummary[]> {
     const sql = new SqlParams();
     const { eventId, endpointId } = query;
     let text: string;
-    if (eventId) text = byEventSql(sql, query, eventId, cursor);
-    else if (endpointId) text = byEndpointSql(sql, query, endpointId, cursor);
+    if (eventId) text = byEventSql(sql, query, eventId);
+    else if (endpointId) text = byEndpointSql(sql, query, endpointId);
     // Kiểu `DeliveryScope` đã cấm thiếu cả hai; TypeScript không tự suy ra được điều đó ở đây.
     else throw new Error('delivery list query needs endpointId or eventId');
     const { rows } = await this.pool.query<DeliveryRow>(text, sql.values);
     return rows.map(toSummary);
   }
 
-  /** `endpointId` / `eventId` của bộ lọc (cái nào có) có thuộc app không; tra bằng khóa chính. */
-  private async scopeBelongsToApp(
-    appId: Id<'app'>,
-    query: DeliveryListQuery,
-  ): Promise<boolean> {
-    const checks: Array<[table: string, id: string]> = [];
-    if (query.endpointId)
-      checks.push(['endpoints', idToUuid(query.endpointId)]);
-    if (query.eventId) checks.push(['events', idToUuid(query.eventId)]);
-    // Tên bảng chỉ là hai hằng chuỗi ở trên, không đến từ App, nên ghép vào SQL an toàn.
-    for (const [table, id] of checks) {
-      const { rowCount } = await this.pool.query(
-        `SELECT 1 FROM ${table} WHERE id = $1 AND app_id = $2`,
-        [id, idToUuid(appId)],
-      );
-      if (rowCount === 0) return false;
-    }
-    return true;
-  }
-
-  /** Vị trí của delivery cursor, chỉ khi delivery đó thuộc app (API-04); không thì null. */
-  private async cursorPosition(
-    appId: Id<'app'>,
-    afterId: Id<'delivery'>,
-  ): Promise<CursorPosition | null> {
-    const { rows } = await this.pool.query<{ id: string; created_at: Date }>(
-      `SELECT d.id, d.created_at FROM deliveries d
-       JOIN endpoints p ON p.id = d.endpoint_id
-       WHERE d.id = $1 AND p.app_id = $2`,
-      [idToUuid(afterId), idToUuid(appId)],
+  /** Delivery tóm tắt của một sự kiện, trên chỉ mục `UNIQUE (event_id, endpoint_id)`. */
+  async listByEvent(eventId: Id<'event'>): Promise<EventDelivery[]> {
+    const { rows } = await this.pool.query<
+      Pick<DeliveryRow, 'id' | 'endpoint_id' | 'status' | 'attempt_count'>
+    >(
+      `SELECT id, endpoint_id, status, attempt_count FROM deliveries
+       WHERE event_id = $1 ORDER BY id`,
+      [idToUuid(eventId)],
     );
-    const row = rows[0];
-    return row ? { createdAt: row.created_at, uuid: row.id } : null;
+    return rows.map((row) => ({
+      id: idFromUuid('delivery', row.id),
+      endpointId: idFromUuid('endpoint', row.endpoint_id),
+      status: row.status,
+      attemptCount: row.attempt_count,
+    }));
   }
 }
 
@@ -165,26 +134,23 @@ class SqlParams {
 }
 
 /**
- * Điều kiện dùng chung cho mọi cách lọc: `failed_reason` (nếu lọc) và vị trí cursor (nếu có).
+ * Điều kiện dùng chung cho mọi cách lọc: `failed_reason` (nếu lọc) và vị trí `after` (nếu có).
  * Chỉ thêm điều kiện khi cần, không dùng `$n IS NULL OR ...`, để kế hoạch chạy luôn có điều kiện
  * seek nằm trong chỉ mục.
  */
-function sharedConditions(
-  sql: SqlParams,
-  query: DeliveryListQuery,
-  cursor: CursorPosition | null,
-): string[] {
+function sharedConditions(sql: SqlParams, query: DeliveryListQuery): string[] {
   const conditions: string[] = [];
   if (query.failedReason) {
     conditions.push(
       `failed_reason = ${sql.add(query.failedReason, 'delivery_failed_reason')}`,
     );
   }
-  if (cursor) {
+  if (query.after) {
+    const { createdAt, id } = query.after;
     // So sánh cả cặp (thời gian, ID): các delivery cùng `created_at` (cùng một sự kiện) vẫn
     // được xếp và cắt trang đúng nhờ ID.
     conditions.push(
-      `(created_at, id) < (${sql.add(cursor.createdAt, 'timestamptz')}, ${sql.add(cursor.uuid, 'uuid')})`,
+      `(created_at, id) < (${sql.add(createdAt, 'timestamptz')}, ${sql.add(idToUuid(id), 'uuid')})`,
     );
   }
   return conditions;
@@ -198,7 +164,6 @@ function byEventSql(
   sql: SqlParams,
   query: DeliveryListQuery,
   eventId: Id<'event'>,
-  cursor: CursorPosition | null,
 ): string {
   const conditions = [`event_id = ${sql.add(idToUuid(eventId), 'uuid')}`];
   if (query.endpointId) {
@@ -209,7 +174,7 @@ function byEventSql(
   if (query.status) {
     conditions.push(`status = ${sql.add(query.status, 'delivery_status')}`);
   }
-  conditions.push(...sharedConditions(sql, query, cursor));
+  conditions.push(...sharedConditions(sql, query));
   return `SELECT ${DELIVERY_COLUMNS} FROM deliveries
     WHERE ${conditions.join(' AND ')}
     ${NEWEST_FIRST} LIMIT ${sql.add(query.limit, 'int')}`;
@@ -228,11 +193,10 @@ function byEndpointSql(
   sql: SqlParams,
   query: DeliveryListQuery,
   endpointId: Id<'endpoint'>,
-  cursor: CursorPosition | null,
 ): string {
   const endpoint = sql.add(idToUuid(endpointId), 'uuid');
   const limit = sql.add(query.limit, 'int');
-  const shared = sharedConditions(sql, query, cursor);
+  const shared = sharedConditions(sql, query);
   const branches = statusesToScan(query).map((status) => {
     const conditions = [
       `endpoint_id = ${endpoint}`,
@@ -256,13 +220,6 @@ function statusesToScan(query: DeliveryListQuery): readonly DeliveryStatus[] {
   if (query.status) return [query.status];
   if (query.failedReason) return ['failed'];
   return DELIVERY_STATUSES;
-}
-
-/** `DELIVERY_COLUMNS` có tiền tố bảng `alias.` để dùng trong câu có JOIN. */
-function prefixed(alias: string): string {
-  return DELIVERY_COLUMNS.split(',')
-    .map((column) => `${alias}.${column.trim()}`)
-    .join(', ');
 }
 
 /** Đổi một dòng `deliveries` sang `DeliverySummary`; UUID thành TypeID (DAT-03). */

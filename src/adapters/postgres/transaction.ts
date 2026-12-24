@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import type { Transaction } from '../../platform/transaction.js';
 
 /**
  * Chạy `work` trong một transaction trên một kết nối riêng: `BEGIN`, rồi `COMMIT` nếu `work`
@@ -30,4 +31,17 @@ export async function withTransaction<T>(
   } finally {
     client.release(brokenConnection);
   }
+}
+
+/** Gói kết nối đang mở transaction thành `Transaction` mờ, để đưa cho module khác. */
+export function toTransaction(client: pg.PoolClient): Transaction {
+  return client as unknown as Transaction;
+}
+
+/**
+ * Lấy lại kết nối thật từ `Transaction`. Ép kiểu an toàn vì `toTransaction` ở trên là chỗ duy
+ * nhất tạo ra `Transaction` khi chạy thật.
+ */
+export function clientOf(tx: Transaction): pg.PoolClient {
+  return tx as unknown as pg.PoolClient;
 }

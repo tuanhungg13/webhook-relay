@@ -5,8 +5,17 @@ import {
   stripBrackets,
 } from './ip-policy.js';
 
+/**
+ * Bộ phân giải tên miền ra danh sách IP. Khai báo ở core vì cả lúc đăng ký endpoint lẫn lúc gửi
+ * webhook đều cần; core chỉ mô tả, phần gọi DNS nằm ở `adapters/http-sender/dns-host-resolver`.
+ */
+export interface HostResolver {
+  /** Trả mọi IP của `host`. Ném lỗi khi không phân giải được hoặc quá thời hạn. */
+  resolve(host: string): Promise<string[]>;
+}
+
 /** Hàm phân giải tên miền ra mọi IP; ném lỗi khi không phân giải được. */
-export type ResolveHost = (host: string) => Promise<string[]>;
+export type ResolveHost = HostResolver['resolve'];
 
 /**
  * Kết quả kiểm host: `ok` kèm IP đầu tiên (để bộ gửi ghim), `blocked` khi có IP không được
