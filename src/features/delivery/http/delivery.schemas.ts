@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {
   DELIVERY_FAILED_REASONS,
   DELIVERY_STATUSES,
-} from '../../../core/delivery-state.js';
+} from '../domain/delivery-state.js';
 import { type IdKind, parseId } from '../../../core/id.js';
 import { paginationQuery } from '../../../platform/http/pagination.js';
 import type { DeliveryScope } from '../ports/delivery-query-store.port.js';

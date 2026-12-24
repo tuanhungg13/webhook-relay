@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { maxExpiredInBatch } from '../../src/core/claim-batch.js';
+import { maxExpiredInBatch } from '../../src/features/delivery/domain/claim-batch.js';
 import type { Id } from '../../src/core/id.js';
 import type {
   ClaimDueInput,

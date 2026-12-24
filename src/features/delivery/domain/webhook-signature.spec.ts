@@ -5,7 +5,7 @@ import {
   signingSecrets,
   signWebhook,
 } from './webhook-signature.js';
-import { generateWebhookSecret } from './webhook-secret.js';
+import { generateWebhookSecret } from '../../../core/webhook-secret.js';
 
 /** Vector chính thức của Standard Webhooks (test `sign function works`): SIG-02. */
 const VECTOR_SECRET = 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw';

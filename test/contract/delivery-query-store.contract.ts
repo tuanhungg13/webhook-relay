@@ -1,7 +1,7 @@
 import type {
   DeliveryFailedReason,
   DeliveryStatus,
-} from '../../src/core/delivery-state.js';
+} from '../../src/features/delivery/domain/delivery-state.js';
 import { type Id, newId } from '../../src/core/id.js';
 import type {
   AttemptRecord,

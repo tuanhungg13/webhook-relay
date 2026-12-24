@@ -1,4 +1,4 @@
-import { generateApiKey } from '../../../core/api-key.js';
+import { generateApiKey } from '../domain/api-key.js';
 import { type Id, newId } from '../../../core/id.js';
 import type { Clock } from '../../../platform/clock.js';
 import type { AccessStore } from '../ports/access-store.port.js';

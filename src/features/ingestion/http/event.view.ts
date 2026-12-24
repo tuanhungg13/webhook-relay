@@ -1,4 +1,4 @@
-import type { DeliveryStatus } from '../../../core/delivery-state.js';
+import type { EventDeliveryStatus } from '../contract/ingestion.contract.js';
 import type { EventSummary } from '../ports/event-store.port.js';
 import type { EventDetail } from '../use-cases/get-event.use-case.js';
 
@@ -20,7 +20,7 @@ export interface EventSummaryView {
 export interface DeliverySummaryView {
   id: string;
   endpoint_id: string;
-  status: DeliveryStatus;
+  status: EventDeliveryStatus;
   attempt_count: number;
 }
 

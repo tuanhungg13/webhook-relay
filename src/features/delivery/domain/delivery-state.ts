@@ -1,6 +1,6 @@
 /**
  * Các trạng thái của một delivery, đúng thứ tự của kiểu `delivery_status` ở database (spec 04,
- * vòng đời delivery). Khai báo một chỗ để feature ingestion, delivery và adapter dùng chung.
+ * vòng đời delivery). Khai báo một chỗ để use case, API và adapter của module dùng chung.
  */
 export const DELIVERY_STATUSES = [
   'pending',

@@ -3,7 +3,7 @@ import { newId } from '../../../core/id.js';
 import {
   serializeWebhookBody,
   signWebhook,
-} from '../../../core/webhook-signature.js';
+} from '../domain/webhook-signature.js';
 import { generateWebhookSecret } from '../../../core/webhook-secret.js';
 import type {
   ActiveEndpointTarget,

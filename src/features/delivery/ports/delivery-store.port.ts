@@ -1,5 +1,5 @@
 import type { Id } from '../../../core/id.js';
-import type { DeliveryDecision } from '../../../core/retry-policy.js';
+import type { DeliveryDecision } from '../domain/retry-policy.js';
 import type { TransactionStep } from '../../../platform/transaction.js';
 import type { SendOutcome } from './webhook-sender.port.js';
 

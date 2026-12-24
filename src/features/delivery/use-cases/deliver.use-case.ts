@@ -3,12 +3,12 @@ import { newId } from '../../../core/id.js';
 import {
   type DeliveryDecision,
   decideAfterAttempt,
-} from '../../../core/retry-policy.js';
+} from '../domain/retry-policy.js';
 import {
   serializeWebhookBody,
   signingSecrets,
   signWebhook,
-} from '../../../core/webhook-signature.js';
+} from '../domain/webhook-signature.js';
 import type { Clock } from '../../../platform/clock.js';
 import { errorFields, type Logger } from '../../../platform/logger.js';
 import type {

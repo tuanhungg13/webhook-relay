@@ -3,7 +3,7 @@ import pg from 'pg';
 import { PostgresAccessStore } from '../../src/features/access/adapters/postgres/access-store.js';
 import { runMigrations } from '../../src/adapters/postgres/migrator.js';
 import { runAdminCli } from '../../src/apps/admin/admin-cli.js';
-import { hashApiKey } from '../../src/core/api-key.js';
+import { hashApiKey } from '../../src/features/access/domain/api-key.js';
 import { idFromUuid, idToUuid, parseId } from '../../src/core/id.js';
 import { createLogger } from '../../src/platform/logger.js';
 import type { Clock } from '../../src/platform/clock.js';

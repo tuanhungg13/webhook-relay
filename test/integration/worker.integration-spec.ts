@@ -17,7 +17,7 @@ import { DeliveryLoop } from '../../src/apps/worker/delivery-loop.js';
 import { type Id, idToUuid } from '../../src/core/id.js';
 import { parseCidrList } from '../../src/core/ip-policy.js';
 import { generateWebhookSecret } from '../../src/core/webhook-secret.js';
-import { signWebhook } from '../../src/core/webhook-signature.js';
+import { signWebhook } from '../../src/features/delivery/domain/webhook-signature.js';
 import { CreateApp } from '../../src/features/access/use-cases/create-app.use-case.js';
 import { Deliver } from '../../src/features/delivery/use-cases/deliver.use-case.js';
 import { FanOutEvent } from '../../src/features/delivery/use-cases/fan-out-event.use-case.js';

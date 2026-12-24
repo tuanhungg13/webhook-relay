@@ -10,7 +10,6 @@ import {
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
-import { checkEventPayload } from '../../../core/event-payload.js';
 import { type Id, parseId } from '../../../core/id.js';
 import { ApiError } from '../../../platform/http/api-error.js';
 import {
@@ -82,10 +81,6 @@ export class EventsController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<IngestedEventView> {
     const input = parseWith(ingestEventBody, body);
-    const issue = checkEventPayload(input.payload);
-    if (issue) {
-      throw validationFailed([{ field: issue.path, message: issue.message }]);
-    }
     const result = await this.useCases.ingest.execute({
       appId: app.appId,
       customerId: input.customer_id,
@@ -99,6 +94,10 @@ export class EventsController {
       case 'duplicate':
         response.status(HTTP_OK);
         return toIngestedEventView(result);
+      case 'invalid_payload':
+        throw validationFailed([
+          { field: result.issue.path, message: result.issue.message },
+        ]);
       case 'conflict':
         throw new ApiError(
           409,

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { type Id, newId } from '../../src/core/id.js';
-import type { DeliveryDecision } from '../../src/core/retry-policy.js';
+import type { DeliveryDecision } from '../../src/features/delivery/domain/retry-policy.js';
 import type {
   ClaimedDelivery,
   DeliveryStore,

@@ -17,6 +17,7 @@ import {
 import { FanOutEvent } from '../../features/delivery/use-cases/fan-out-event.use-case.js';
 import { GetDelivery } from '../../features/delivery/use-cases/get-delivery.use-case.js';
 import { ListDeliveries } from '../../features/delivery/use-cases/list-deliveries.use-case.js';
+import { OwnedDeliveries } from '../../features/delivery/use-cases/owned-deliveries.js';
 import { type HostCheckDeps } from '../../features/endpoints/use-cases/check-endpoint-host.js';
 import { CreateEndpoint } from '../../features/endpoints/use-cases/create-endpoint.use-case.js';
 import { DeleteEndpoint } from '../../features/endpoints/use-cases/delete-endpoint.use-case.js';
@@ -165,16 +166,15 @@ function ingestionUseCases(
   };
 }
 
-/** Lắp hai use case đọc delivery; quyền xem hỏi qua contract của endpoints và ingestion. */
+/** Lắp hai use case đọc delivery; `OwnedDeliveries` kiểm quyền qua contract của endpoints và ingestion. */
 function deliveryUseCases(pool: pg.Pool): DeliveryUseCases {
-  const store = new PostgresDeliveryQueryStore(pool);
-  const endpoints = new PostgresEndpointContracts(pool);
+  const deliveries = new OwnedDeliveries(
+    new PostgresDeliveryQueryStore(pool),
+    new PostgresEndpointContracts(pool),
+    new PostgresEventContracts(pool),
+  );
   return {
-    get: new GetDelivery(store, endpoints),
-    list: new ListDeliveries(
-      store,
-      endpoints,
-      new PostgresEventContracts(pool),
-    ),
+    get: new GetDelivery(deliveries),
+    list: new ListDeliveries(deliveries),
   };
 }

@@ -1,4 +1,4 @@
-import { DELIVERY_STATUSES } from '../../../core/delivery-state.js';
+import { DELIVERY_STATUSES } from '../domain/delivery-state.js';
 import { newId } from '../../../core/id.js';
 import type { DeliveryDetail } from '../ports/delivery-query-store.port.js';
 import { toDeliveryDetailView } from './delivery.view.js';

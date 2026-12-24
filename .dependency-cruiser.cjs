@@ -5,7 +5,8 @@
 const NOT_TESTS = '\\.(spec|e2e-spec)\\.ts$';
 const IPADDR = 'node_modules/ipaddr\\.js/';
 const IO_CORE_MODULES =
-  '^(node:)?(net|http|https|http2|tls|dgram|dns|dns/promises|fs|fs/promises|child_process|cluster|worker_threads)$';
+  '^(node:)?(net|http|https|http2|tls|dgram|dns|dns/promises|fs|fs/promises|child_process|cluster|worker_threads|process)$';
+const NPM_PACKAGES = ['npm', 'npm-dev', 'npm-optional', 'npm-peer', 'npm-no-pkg', 'npm-unknown'];
 
 /**
  * Module sở hữu contract → các module được dùng contract đó (ARCH-12). Không có tên thì bị cấm.
@@ -18,6 +19,25 @@ const CONTRACT_CONSUMERS = {
 const ANY_CONTRACT = '^src/features/[^/]+/contract/[^/]+\\.contract\\.ts$';
 /** Adapter riêng của từng module: `features/<module>/adapters/<công nghệ>/`. */
 const MODULE_ADAPTERS = '^src/features/[^/]+/adapters/';
+/** Phần nghiệp vụ của module: không biết HTTP, database hay thư viện ngoài (ARCH-06). */
+const MODULE_LOGIC = '^src/features/[^/]+/(domain|use-cases|ports|contract)/';
+
+/** Đường đi vòng đầu tiên trong đồ thị `module → các module`, vd `['a', 'b', 'a']`; không có thì null. */
+function findCycle(graph, path = []) {
+  const last = path.at(-1);
+  if (path.indexOf(last) !== path.length - 1) return path.slice(path.indexOf(last));
+  for (const next of path.length === 0 ? Object.keys(graph) : (graph[last] ?? [])) {
+    const cycle = findCycle(graph, [...path, next]);
+    if (cycle) return cycle;
+  }
+  return null;
+}
+
+// Contract chỉ chứa kiểu nên luật `no-circular` (tính theo file) không thấy được vòng giữa hai module.
+const consumerCycle = findCycle(CONTRACT_CONSUMERS);
+if (consumerCycle) {
+  throw new Error(`CONTRACT_CONSUMERS has a cycle (ARCH-12): ${consumerCycle.join(' -> ')}`);
+}
 
 /** Mỗi contract một luật: chỉ chính module đó và các module đã khai mới được import. */
 const contractConsumerRules = Object.entries(CONTRACT_CONSUMERS).map(([owner, consumers]) => ({
@@ -47,7 +67,7 @@ module.exports = {
       severity: 'error',
       from: { path: '^src/core/', pathNot: NOT_TESTS },
       to: {
-        dependencyTypes: ['npm', 'npm-dev', 'npm-optional', 'npm-peer', 'npm-no-pkg', 'npm-unknown'],
+        dependencyTypes: NPM_PACKAGES,
         // Ngoại lệ duy nhất (spec/02 ARCH-24): ip-policy.ts dùng thư viện thuần ipaddr.js.
         pathNot: IPADDR,
       },
@@ -107,7 +127,57 @@ module.exports = {
       from: { path: '^src/features/' },
       to: { path: '^src/apps/' },
     },
-    // --- Adapter nằm cạnh use case trong cùng module (D-25), nên hướng phụ thuộc phải do lint giữ.
+    // --- Các tầng trong một module (ARCH-06): http → use-cases → ports, domain. Mọi thứ nằm cạnh nhau
+    // trong cùng thư mục module nên hướng phụ thuộc phải do lint giữ.
+    {
+      name: 'module-domain-pure',
+      comment: 'ARCH-06: the domain of a module imports core and itself only.',
+      severity: 'error',
+      from: { path: '^src/features/([^/]+)/domain/', pathNot: NOT_TESTS },
+      to: { path: '^src/', pathNot: ['^src/core/', '^src/features/$1/domain/'] },
+    },
+    {
+      name: 'module-ports-know-no-caller',
+      comment: 'ARCH-06: ports and contracts are called by use cases, never the other way round.',
+      severity: 'error',
+      from: { path: '^src/features/[^/]+/(ports|contract)/' },
+      to: { path: '^src/features/[^/]+/use-cases/' },
+    },
+    {
+      name: 'module-logic-no-http',
+      comment: 'ARCH-06: only http/ and apps know about HTTP; a use case must work from any entrypoint (D-12).',
+      severity: 'error',
+      from: { path: '^src/features/[^/]+/(domain|use-cases|ports|contract|adapters)/', pathNot: NOT_TESTS },
+      to: { path: ['^src/features/[^/]+/http/', '^src/platform/http/'] },
+    },
+    {
+      name: 'module-logic-no-packages',
+      comment: 'ARCH-06: domain, use cases, ports and contracts use no npm package; wrap it in an adapter.',
+      severity: 'error',
+      from: { path: MODULE_LOGIC, pathNot: NOT_TESTS },
+      to: { dependencyTypes: NPM_PACKAGES },
+    },
+    {
+      name: 'module-logic-no-io-modules',
+      comment: 'ARCH-06: domain, use cases, ports and contracts do no network or file I/O; go through a port.',
+      severity: 'error',
+      from: { path: MODULE_LOGIC, pathNot: NOT_TESTS },
+      to: { dependencyTypes: ['core'], path: IO_CORE_MODULES },
+    },
+    {
+      name: 'use-cases-no-cross-use-case',
+      comment: 'ARCH-07: a use case never calls another one; share a rule through domain or a helper file.',
+      severity: 'error',
+      from: { path: '^src/features/[^/]+/use-cases/', pathNot: NOT_TESTS },
+      to: { path: '\\.use-case\\.ts$' },
+    },
+    {
+      name: 'controllers-no-ports',
+      comment: 'ARCH-07: a controller calls use cases, never a store or a contract directly.',
+      severity: 'error',
+      from: { path: '^src/features/[^/]+/http/.+\\.controller\\.ts$' },
+      to: { path: '^src/features/[^/]+/(ports|contract)/' },
+    },
     {
       name: 'module-logic-no-adapters',
       comment: 'ARCH-01: use cases, ports, contracts and http know ports only; even the adapters of their own module are wired by apps.',
@@ -117,17 +187,17 @@ module.exports = {
     },
     {
       name: 'module-adapters-only-ports',
-      comment: 'ARCH table: an adapter implements ports (*.port.ts) or contracts (*.contract.ts); it never calls use cases or http.',
+      comment: 'ARCH table: an adapter implements ports (*.port.ts) or contracts (*.contract.ts) and may apply domain rules; it never calls use cases or http.',
       severity: 'error',
       from: { path: MODULE_ADAPTERS },
-      to: { path: '^src/features/', pathNot: ['\\.(port|contract)\\.ts$', MODULE_ADAPTERS] },
+      to: { path: '^src/features/', pathNot: ['\\.(port|contract)\\.ts$', '^src/features/[^/]+/domain/', MODULE_ADAPTERS] },
     },
     {
       name: 'module-adapters-types-only',
-      comment: 'ARCH-03: ports hold no running code; a rule shared by an adapter and its fake belongs to core.',
+      comment: 'ARCH-03: ports hold no running code; a rule shared by an adapter and its fake belongs to domain.',
       severity: 'error',
       from: { path: MODULE_ADAPTERS },
-      to: { path: '^src/features/', pathNot: MODULE_ADAPTERS, dependencyTypesNot: ['type-only'] },
+      to: { path: '\\.(port|contract)\\.ts$', dependencyTypesNot: ['type-only'] },
     },
     {
       name: 'adapters-shared-know-no-module',

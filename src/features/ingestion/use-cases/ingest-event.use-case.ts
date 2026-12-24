@@ -1,10 +1,14 @@
 import { type Id, newId } from '../../../core/id.js';
-import { eventFingerprint } from '../../../core/request-fingerprint.js';
+import {
+  checkEventPayload,
+  type PayloadIssue,
+} from '../domain/event-payload.js';
+import { eventFingerprint } from '../domain/request-fingerprint.js';
 import type { Clock } from '../../../platform/clock.js';
 import type { EventAcceptedHandler } from '../contract/ingestion.contract.js';
 import type { EventStore } from '../ports/event-store.port.js';
 
-/** Dữ liệu gửi sự kiện, đã qua kiểm định dạng và `checkEventPayload` ở tầng HTTP. */
+/** Dữ liệu gửi sự kiện, đã qua kiểm định dạng từng trường ở cửa vào; payload do use case kiểm. */
 export interface IngestEventInput {
   appId: Id<'app'>;
   customerId: string;
@@ -17,11 +21,13 @@ export interface IngestEventInput {
  * Kết quả gửi sự kiện, phân biệt bằng `status`:
  * - `'created'`: sự kiện mới (HTTP 202);
  * - `'duplicate'`: trùng khóa, cùng nội dung; `id` và `createdAt` của sự kiện cũ (HTTP 200);
- * - `'conflict'`: trùng khóa, khác nội dung (HTTP 409).
+ * - `'conflict'`: trùng khóa, khác nội dung (HTTP 409);
+ * - `'invalid_payload'`: payload sai luật D-09, chưa lưu gì (HTTP 422).
  */
 export type IngestEventResult =
   | { status: 'created' | 'duplicate'; id: Id<'event'>; createdAt: Date }
-  | { status: 'conflict' };
+  | { status: 'conflict' }
+  | { status: 'invalid_payload'; issue: PayloadIssue };
 
 /** Cấu hình use case: `idempotencyTtlMs` lấy từ `IDEMPOTENCY_TTL` (đã đổi ra mili giây). */
 export interface IngestEventOptions {
@@ -41,12 +47,15 @@ export class IngestEvent {
   ) {}
 
   /**
-   * Tính dấu vân tay, sinh ID rồi lưu sự kiện và chạy `onAccepted` trong cùng một transaction.
+   * Kiểm payload, tính dấu vân tay, sinh ID rồi lưu sự kiện và chạy `onAccepted` trong cùng một transaction.
    *
    * Không có `idempotencyKey` thì luôn tạo sự kiện mới (ING-05). Có khóa thì khóa cũ hơn
    * `IDEMPOTENCY_TTL` bị coi là hết hạn ngay tại đây, không chờ reconciler dọn (API-21).
    */
   async execute(input: IngestEventInput): Promise<IngestEventResult> {
+    const issue = checkEventPayload(input.payload);
+    if (issue) return { status: 'invalid_payload', issue };
+
     const now = this.clock.now();
     const event = {
       id: newId('event', now.getTime()),

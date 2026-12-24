@@ -4,6 +4,7 @@ import type { EndpointOwnership } from '../../endpoints/contract/endpoints.contr
 import type { EventOwnership } from '../../ingestion/contract/ingestion.contract.js';
 import { GetDelivery } from './get-delivery.use-case.js';
 import { ListDeliveries } from './list-deliveries.use-case.js';
+import { OwnedDeliveries } from './owned-deliveries.js';
 
 /** Giờ gốc của các ca test. */
 const BASE_MS = Date.parse('2026-10-08T10:00:00Z');
@@ -20,6 +21,7 @@ function setup(count: number) {
     Promise.resolve(owners.get(id) === appId);
   const endpoints: EndpointOwnership = { endpointBelongsToApp: owns };
   const events: EventOwnership = { eventBelongsToApp: owns };
+  const owned = new OwnedDeliveries(store, endpoints, events);
 
   /** Thêm một app có một endpoint và `n` delivery, mỗi delivery một sự kiện. */
   const addApp = async (n: number) => {
@@ -43,8 +45,8 @@ function setup(count: number) {
   return {
     store,
     addApp,
-    list: new ListDeliveries(store, endpoints, events),
-    get: new GetDelivery(store, endpoints),
+    list: new ListDeliveries(owned),
+    get: new GetDelivery(owned),
     apps: async () => ({ a: await addApp(count), b: await addApp(1) }),
   };
 }

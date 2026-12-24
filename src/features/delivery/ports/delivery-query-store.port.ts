@@ -2,7 +2,7 @@ import type {
   AttemptErrorLabel,
   DeliveryFailedReason,
   DeliveryStatus,
-} from '../../../core/delivery-state.js';
+} from '../domain/delivery-state.js';
 import type { Id } from '../../../core/id.js';
 
 /**
@@ -73,8 +73,8 @@ export type DeliveryListQuery = DeliveryScope &
  * hàm đọc cho App.
  *
  * CẨN THẬN: bảng `deliveries` không biết delivery thuộc app nào, nên các hàm ở đây KHÔNG kiểm
- * app. Use case gọi chúng PHẢI hỏi `EndpointOwnership` / `EventOwnership` trước khi trả dữ liệu ra
- * ngoài (API-04, ARCH-18).
+ * app. Use case KHÔNG gọi thẳng port này mà đi qua `OwnedDeliveries`, nơi quyền được kiểm (API-04,
+ * ARCH-18).
  */
 export interface DeliveryQueryStore {
   /** Đọc một delivery, chưa kèm attempt; không có → null. */

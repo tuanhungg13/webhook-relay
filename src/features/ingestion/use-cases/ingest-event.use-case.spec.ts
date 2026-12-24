@@ -57,6 +57,25 @@ describe('IngestEvent', () => {
     );
   });
 
+  // Luật payload nằm ở use case chứ không ở controller, nên cửa vào nào cũng bị kiểm (D-12).
+  it('rejects a bad payload without storing or handing over anything (D-09)', async () => {
+    const { store, useCase, accepted } = setup();
+    const ingest = vi.spyOn(store, 'ingest');
+
+    expect(
+      await useCase.execute({ ...input, payload: { id: 2 ** 53 } }),
+    ).toEqual({
+      status: 'invalid_payload',
+      issue: {
+        path: 'payload.id',
+        message:
+          'integer must be within ±(2^53 - 1); send larger values as strings',
+      },
+    });
+    expect(ingest).not.toHaveBeenCalled();
+    expect(accepted).toEqual([]);
+  });
+
   it('hands each new event to the accepted handler once, not its retries', async () => {
     const { useCase, accepted } = setup();
     const first = await useCase.execute(input);

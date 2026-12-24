@@ -1,7 +1,6 @@
 import { NestFactory } from '@nestjs/core';
 import { DnsHostResolver } from '../../adapters/dns/dns-host-resolver.js';
 import { createPool } from '../../adapters/postgres/pool.js';
-import { loadApiConfig } from '../../platform/config.js';
 import {
   exitOnFatalErrors,
   shutdownGracefully,
@@ -10,6 +9,7 @@ import { createLogger } from '../../platform/logger.js';
 import { NestLogger } from '../nest-logger.js';
 import { loadSsrfAllowlist } from '../ssrf-allowlist.js';
 import { ApiModule } from './api.module.js';
+import { loadApiConfig } from './config.js';
 import { API_APP_OPTIONS, configureApiApp } from './configure-api-app.js';
 
 async function main(): Promise<void> {

@@ -7,13 +7,13 @@ import { PostgresEventContracts } from '../../features/ingestion/adapters/postgr
 import { createPool } from '../../adapters/postgres/pool.js';
 import { Deliver } from '../../features/delivery/use-cases/deliver.use-case.js';
 import { systemClock } from '../../platform/clock.js';
-import { loadWorkerConfig } from '../../platform/config.js';
 import {
   exitOnFatalErrors,
   shutdownGracefully,
 } from '../../platform/lifecycle.js';
 import { createLogger } from '../../platform/logger.js';
 import { loadSsrfAllowlist } from '../ssrf-allowlist.js';
+import { loadWorkerConfig } from './config.js';
 import { DeliveryLoop } from './delivery-loop.js';
 
 /**

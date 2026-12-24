@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { canonicalJson } from './canonical-json.js';
 
 /** Phần nội dung của một request gửi sự kiện, thứ quyết định "hai request có cùng nghĩa không". */
-export interface EventContent {
+export interface FingerprintInput {
   customerId: string;
   type: string;
   payload: unknown;
@@ -15,7 +15,7 @@ export interface EventContent {
  * Lưu cạnh khóa idempotency để biết lần gửi lại có cùng nội dung hay không (ING-03.1). Gói ba
  * phần vào một mảng nên `("a","bc")` và `("ab","c")` không thể ra cùng chuỗi.
  */
-export function eventFingerprint(content: EventContent): Buffer {
+export function eventFingerprint(content: FingerprintInput): Buffer {
   const canonical = canonicalJson([
     content.customerId,
     content.type,

@@ -2,7 +2,7 @@ import type {
   AttemptErrorLabel,
   DeliveryFailedReason,
   DeliveryStatus,
-} from '../../../core/delivery-state.js';
+} from '../domain/delivery-state.js';
 import type {
   AttemptRecord,
   DeliveryDetail,

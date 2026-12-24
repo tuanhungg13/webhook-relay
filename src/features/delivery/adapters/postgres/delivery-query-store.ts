@@ -4,7 +4,7 @@ import {
   DELIVERY_STATUSES,
   type DeliveryFailedReason,
   type DeliveryStatus,
-} from '../../../../core/delivery-state.js';
+} from '../../domain/delivery-state.js';
 import { type Id, idFromUuid, idToUuid } from '../../../../core/id.js';
 import type {
   AttemptRecord,

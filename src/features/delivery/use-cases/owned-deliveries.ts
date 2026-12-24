@@ -1,0 +1,90 @@
+import type { Id } from '../../../core/id.js';
+import type { EndpointOwnership } from '../../endpoints/contract/endpoints.contract.js';
+import type { EventOwnership } from '../../ingestion/contract/ingestion.contract.js';
+import type {
+  DeliveryDetail,
+  DeliveryFilter,
+  DeliveryQueryStore,
+  DeliveryScope,
+  DeliverySummary,
+} from '../ports/delivery-query-store.port.js';
+
+/** Điều kiện lấy danh sách: phạm vi, lọc thêm, ID delivery cuối trang trước, số phần tử. */
+export type OwnedDeliveryQuery = DeliveryScope &
+  DeliveryFilter & { afterId?: Id<'delivery'>; limit: number };
+
+/**
+ * Cửa DUY NHẤT để use case đọc delivery thay cho một app (API-04, ARCH-18).
+ *
+ * Bảng `deliveries` không biết delivery thuộc app nào, nên `DeliveryQueryStore` không kiểm được. Mọi
+ * hàm ở đây bắt buộc có `appId` và kiểm quyền trước khi trả dữ liệu, nên use case mới không thể
+ * quên. Test `module-structure.spec.ts` cấm use case khác import thẳng `DeliveryQueryStore`.
+ */
+export class OwnedDeliveries {
+  constructor(
+    private readonly store: DeliveryQueryStore,
+    private readonly endpoints: EndpointOwnership,
+    private readonly events: EventOwnership,
+  ) {}
+
+  /** Delivery `id` nếu nó thuộc app; không tồn tại hay của app khác đều là null. */
+  async find(
+    appId: Id<'app'>,
+    id: Id<'delivery'>,
+  ): Promise<DeliverySummary | null> {
+    const delivery = await this.store.findById(id);
+    if (!delivery) return null;
+    // Delivery thuộc app nào là do endpoint của nó quyết định.
+    const owned = await this.endpoints.endpointBelongsToApp(
+      appId,
+      delivery.endpointId,
+    );
+    return owned ? delivery : null;
+  }
+
+  /** Như `find`, kèm các attempt; đúng app rồi mới đọc attempt. */
+  async findDetail(
+    appId: Id<'app'>,
+    id: Id<'delivery'>,
+  ): Promise<DeliveryDetail | null> {
+    const delivery = await this.find(appId, id);
+    if (!delivery) return null;
+    const attempts = await this.store.listAttempts(delivery.id);
+    return { ...delivery, attempts };
+  }
+
+  /**
+   * Danh sách mới nhất trước, chỉ trong dữ liệu của app.
+   *
+   * - `endpointId` / `eventId` không tồn tại hoặc của app khác → `[]`, giống hệt phạm vi chưa có
+   *   delivery nào.
+   * - `afterId` không phải delivery của app → `'invalid_cursor'`. Phạm vi được kiểm trước cursor.
+   */
+  async list(
+    appId: Id<'app'>,
+    query: OwnedDeliveryQuery,
+  ): Promise<DeliverySummary[] | 'invalid_cursor'> {
+    const { afterId, ...rest } = query;
+    if (!(await this.scopeBelongsToApp(appId, rest))) return [];
+    if (!afterId) return this.store.list(rest);
+    // Cursor chỉ mang ID: đổi ra vị trí (thời gian tạo, ID) để store cắt trang.
+    const last = await this.find(appId, afterId);
+    if (!last) return 'invalid_cursor';
+    const after = { id: last.id, createdAt: last.createdAt };
+    return this.store.list({ ...rest, after });
+  }
+
+  /** `endpointId` / `eventId` trong phạm vi (cái nào có) có thuộc app không. */
+  private async scopeBelongsToApp(
+    appId: Id<'app'>,
+    { endpointId, eventId }: DeliveryScope,
+  ): Promise<boolean> {
+    if (
+      endpointId &&
+      !(await this.endpoints.endpointBelongsToApp(appId, endpointId))
+    ) {
+      return false;
+    }
+    return !eventId || (await this.events.eventBelongsToApp(appId, eventId));
+  }
+}

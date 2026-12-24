@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { SECRET_PREFIX } from './webhook-secret.js';
+import { SECRET_PREFIX } from '../../../core/webhook-secret.js';
 
 /** Phiên bản thuật toán ký của Standard Webhooks: `v1` = HMAC-SHA256. */
 const SIGNATURE_VERSION = 'v1';

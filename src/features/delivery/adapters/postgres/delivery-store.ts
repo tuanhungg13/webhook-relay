@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { maxExpiredInBatch } from '../../../../core/claim-batch.js';
+import { maxExpiredInBatch } from '../../domain/claim-batch.js';
 import { type Id, idFromUuid, idToUuid } from '../../../../core/id.js';
 import type {
   ClaimDueInput,

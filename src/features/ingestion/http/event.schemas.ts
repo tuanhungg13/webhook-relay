@@ -29,7 +29,7 @@ const eventType = z
 /**
  * Payload: chỉ kiểm "là object, không phải mảng". Dùng `z.custom` thay vì `z.record` vì zod làm
  * mất key `__proto__` (dữ liệu hợp lệ của App); `z.custom` giữ nguyên chính object App gửi.
- * Các luật còn lại (độ sâu, số, chuỗi) do `checkEventPayload` kiểm, vì cần báo đường dẫn.
+ * Các luật còn lại (độ sâu, số, chuỗi) do use case `IngestEvent` kiểm.
  */
 const payload = z.custom<object>(
   (value) =>

@@ -1,4 +1,3 @@
-import type { DeliveryStatus } from '../../../core/delivery-state.js';
 import type { Id } from '../../../core/id.js';
 import type { Transaction } from '../../../platform/transaction.js';
 
@@ -52,11 +51,19 @@ export interface EventAcceptedHandler {
   onEventAccepted(event: AcceptedEvent, tx: Transaction): Promise<void>;
 }
 
+/**
+ * Trạng thái delivery mà chi tiết sự kiện hiện ra (spec 05). Khai ở đây chứ không lấy từ module
+ * delivery, để hai module không phụ thuộc vòng. Delivery thêm trạng thái mới mà quên ở đây thì
+ * TypeScript báo lỗi ngay chỗ module đó hiện thực `EventDeliveries`.
+ */
+export type EventDeliveryStatus =
+  'pending' | 'in_flight' | 'succeeded' | 'failed';
+
 /** Một delivery tóm tắt hiện trong chi tiết sự kiện (spec 05). */
 export interface EventDelivery {
   id: Id<'delivery'>;
   endpointId: Id<'endpoint'>;
-  status: DeliveryStatus;
+  status: EventDeliveryStatus;
   attemptCount: number;
 }
 
