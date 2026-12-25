@@ -8,6 +8,7 @@ export default defineConfig({
       'src/**/*.spec.ts',
       'test/contract/**/*.spec.ts',
       'test/architecture/**/*.spec.ts',
+      'tools/**/*.spec.ts',
     ],
   },
 });

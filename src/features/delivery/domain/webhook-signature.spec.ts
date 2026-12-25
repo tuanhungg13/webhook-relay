@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
+import { Webhook } from 'standardwebhooks';
 import { describe, expect, it } from 'vitest';
 import {
   serializeWebhookBody,
@@ -31,6 +32,27 @@ function input(overrides: Partial<Parameters<typeof signWebhook>[0]> = {}) {
 }
 
 describe('signWebhook', () => {
+  it('is accepted by the official library, multi-byte body and rotation included (D-21)', () => {
+    const [current, previous] = [secretOfBytes(32), secretOfBytes(32)];
+    const body = serializeWebhookBody({
+      type: 'order.created',
+      createdAt: new Date(),
+      payload: { text: 'đơn hàng 🚚' },
+    });
+    const headers = signWebhook(
+      input({ sentAt: new Date(), body, secrets: [current, previous] }),
+    );
+
+    for (const secret of [current, previous]) {
+      expect(new Webhook(secret).verify(body, { ...headers })).toEqual(
+        JSON.parse(body.toString()),
+      );
+    }
+    expect(() =>
+      new Webhook(secretOfBytes(32)).verify(body, { ...headers }),
+    ).toThrow();
+  });
+
   it('U1: khớp vector chính thức Standard Webhooks (SIG-02)', () => {
     expect(signWebhook(input())).toEqual({
       'webhook-id': VECTOR_ID,

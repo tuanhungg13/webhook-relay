@@ -4,8 +4,13 @@ import pg from 'pg';
 const DEFAULT_ADMIN_URL = 'postgres://whr:whr@localhost:5432/whr';
 
 /**
- * TST-02: integration tests run on a real Postgres (`pnpm db:up`). Each suite gets its own
- * throwaway database so suites never see each other's rows.
+ * Tạo một database tạm trên Postgres thật (TST-02, cần `pnpm db:up`). Mỗi file test một database
+ * riêng nên không bao giờ thấy dữ liệu của nhau.
+ *
+ * Gọi `drop` sau khi đã đóng mọi pool. `pool.end()` của `pg` báo xong khi mới RA LỆNH đóng, kết nối
+ * có thể còn sống thêm một lúc. Vì vậy `drop` không dùng `WITH (FORCE)`: lệnh đó giết luôn các kết nối
+ * đang đóng dở và `pg` ném lỗi 57P01 không ai bắt (đã làm CI đỏ dù mọi test đều qua). Lệnh thường thì
+ * Postgres tự đợi tối đa 5 giây; quá hạn nó báo lỗi, tức là có test quên đóng kết nối.
  */
 export async function createTestDatabase(): Promise<{
   name: string;
@@ -25,7 +30,7 @@ export async function createTestDatabase(): Promise<{
     url: url.toString(),
     drop: () =>
       withAdminClient(adminUrl, (client) =>
-        client.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`),
+        client.query(`DROP DATABASE IF EXISTS ${name}`),
       ),
   };
 }

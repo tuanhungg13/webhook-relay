@@ -5,6 +5,7 @@ import https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import tls from 'node:tls';
 import { FakeHostResolver } from '../../../../../test/fakes/fake-host-resolver.js';
 import { parseCidrList } from '../../../../core/ip-policy.js';
 import type { SendRequest } from '../../ports/webhook-sender.port.js';
@@ -323,75 +324,82 @@ describe('classifyError', () => {
   });
 });
 
-describe('SafeHttpSender over TLS (SEC-09)', () => {
+/**
+ * Tạo chứng chỉ tự ký cho tên miền `host` bằng `openssl`.
+ *
+ * Máy không có `openssl` thì trả undefined để bỏ qua test, trừ khi chạy trong CI: ở đó phải đỏ, vì
+ * bỏ qua test bảo mật trong im lặng nguy hiểm hơn là không có test.
+ */
+function createCertificate(
+  host: string,
+): { key: string; cert: string } | undefined {
   const dir = mkdtempSync(join(tmpdir(), 'whr-tls-'));
-  let cert: { key: string; cert: string } | undefined;
+  const [key, cert] = [join(dir, 'k.pem'), join(dir, 'c.pem')];
   try {
     execFileSync(
       'openssl',
       [
-        'req',
-        '-x509',
-        '-newkey',
-        'rsa:2048',
-        '-nodes',
-        '-days',
-        '1',
-        '-subj',
-        '/CN=other.example',
-        '-keyout',
-        join(dir, 'k.pem'),
-        '-out',
-        join(dir, 'c.pem'),
+        ...['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1'],
+        ...['-subj', `/CN=${host}`, '-addext', `subjectAltName=DNS:${host}`],
+        ...['-keyout', key, '-out', cert],
       ],
       { stdio: 'ignore' },
     );
-    cert = {
-      key: readFileSync(join(dir, 'k.pem'), 'utf8'),
-      cert: readFileSync(join(dir, 'c.pem'), 'utf8'),
-    };
-  } catch {
-    cert = undefined; // không có openssl: bỏ qua test này
+    return { key: readFileSync(key, 'utf8'), cert: readFileSync(cert, 'utf8') };
+  } catch (error) {
+    if (process.env.CI) throw error;
+    return undefined;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
 
-  it.skipIf(cert === undefined)(
+describe('SafeHttpSender over TLS (SEC-09)', () => {
+  const rightName = createCertificate('hooks.example');
+  const wrongName = createCertificate('other.example');
+  const systemCertificates = tls.getCACertificates('default');
+
+  afterEach(() => {
+    tls.setDefaultCACertificates(systemCertificates);
+    vi.unstubAllEnvs();
+  });
+
+  /** Gửi tới `https://hooks.example` mà server dùng `certificate`; trả kết quả và số request tới nơi. */
+  async function sendTo(certificate: { key: string; cert: string }) {
+    const server = await listen(
+      (res) => res.end(),
+      https.createServer(certificate) as unknown as http.Server,
+    );
+    closers.push(server.close);
+    const { sender } = makeSender();
+    const outcome = await sender.send(
+      request(`https://hooks.example:${server.port}/`),
+    );
+    return { status: outcome.status, received: server.received.length };
+  }
+
+  it.skipIf(!rightName)(
     'rejects a self-signed certificate and sends no request (KB9)',
     async () => {
-      const server = await listen(
-        (res) => res.end(),
-        https.createServer(cert!) as unknown as http.Server,
-      );
-      closers.push(server.close);
-      const { sender } = makeSender();
-
-      expect(
-        await sender.send(request(`https://hooks.example:${server.port}/`)),
-      ).toEqual({ status: 'tls' });
-      expect(server.received).toHaveLength(0);
+      expect(await sendTo(rightName!)).toEqual({ status: 'tls', received: 0 });
     },
   );
 
-  it.skipIf(cert === undefined)(
-    'still rejects it when NODE_TLS_REJECT_UNAUTHORIZED=0 (SEC-09)',
+  it.skipIf(!rightName)(
+    'still rejects it when NODE_TLS_REJECT_UNAUTHORIZED=0',
     async () => {
       vi.stubEnv('NODE_TLS_REJECT_UNAUTHORIZED', '0');
-      try {
-        const server = await listen(
-          (res) => res.end(),
-          https.createServer(cert!) as unknown as http.Server,
-        );
-        closers.push(server.close);
-        const { sender } = makeSender();
+      expect(await sendTo(rightName!)).toEqual({ status: 'tls', received: 0 });
+    },
+  );
 
-        expect(
-          await sender.send(request(`https://hooks.example:${server.port}/`)),
-        ).toEqual({ status: 'tls' });
-        expect(server.received).toHaveLength(0);
-      } finally {
-        vi.unstubAllEnvs();
-      }
+  it.skipIf(!rightName || !wrongName)(
+    'rejects a trusted certificate issued for another host',
+    async () => {
+      tls.setDefaultCACertificates([rightName!.cert, wrongName!.cert]);
+      expect(await sendTo(wrongName!)).toEqual({ status: 'tls', received: 0 });
+      // Đối chứng: cũng được tin như vậy mà đúng tên thì gửi được, nên ca trên bị từ chối là vì tên.
+      expect(await sendTo(rightName!)).toEqual({ status: 'ok', received: 1 });
     },
   );
 });

@@ -6,7 +6,19 @@ Hệ thống trung gian nhận sự kiện và gửi webhook tin cậy (at-least
 - Kiến trúc mã nguồn: [`spec/15-code-architecture.md`](spec/15-code-architecture.md)
 
 ## Yêu cầu
-Node.js ≥ 24.15, pnpm.
+Node.js ≥ 24.15, pnpm, Docker (có Compose).
+
+## Chạy thử cả hệ thống
+
+```sh
+pnpm stack:up      # postgres, migrate, api, 2 worker, mock receiver
+pnpm acceptance    # gửi 1.000 sự kiện, đối chiếu hai bên, in PASS hoặc FAIL
+```
+
+- API ở `http://127.0.0.1:8080`. Tạo app và key: `docker compose -f deploy/compose.yaml exec api node dist/apps/admin/main.js app create --name ShopX`, rồi `... key issue --app <app_id>`.
+- Mock receiver chỉ gọi được từ trong Compose, vd endpoint `http://mock-receiver:8081/ok?ep=1` hoặc `/status/500?ep=2`. Mọi địa chỉ nội bộ khác vẫn bị chặn (SSRF). Chưa đăng ký secret với nó thì webhook nhận `401`; cách đăng ký xem `tools/mock-receiver.ts`.
+- Lịch retry trong Compose rút gọn còn `2s,4s,6s`; mặc định của `worker` vẫn là lịch thật (tới 10 giờ).
+- `EVENTS=10000 pnpm acceptance` để chạy nhiều hơn. Mỗi lượt tạo một app mới và để lại dữ liệu trong database local.
 
 ## Biến môi trường của `api` và công cụ có Postgres
 
@@ -30,9 +42,10 @@ Node.js ≥ 24.15, pnpm.
 | `pnpm install` | Cài dependency |
 | `APP_ENV=development DATABASE_URL=postgres://whr:whr@localhost:5432/whr pnpm start:dev` | Chạy tiến trình `api` ở chế độ watch (cần Postgres) |
 | `pnpm build` · `APP_ENV=… DATABASE_URL=… pnpm start:prod` | Build và chạy bản build |
+| `pnpm stack:up` · `pnpm acceptance` | Bật cả hệ thống bằng Docker · bật rồi chạy bài nghiệm thu |
 | `pnpm check` | Typecheck + lint + lint ranh giới kiến trúc + unit test (gồm test quyền sở hữu bảng) + e2e |
 | `pnpm lint:arch` | Chỉ kiểm tra ranh giới import giữa các khu vực và module (ARCH-12, ARCH-20) |
-| `pnpm db:up` · `pnpm db:down` | Bật / tắt Postgres local (`deploy/compose.yaml`) |
+| `pnpm db:up` · `pnpm db:down` | Bật riêng Postgres local · tắt mọi container của dự án (`deploy/compose.yaml`), dữ liệu giữ nguyên |
 | `DATABASE_URL=postgres://whr:whr@localhost:5432/whr pnpm db:migrate` | Build rồi chạy migration |
 | `pnpm test:integration` | Integration test trên Postgres thật (cần `pnpm db:up`) |
 | `pnpm build` rồi `DATABASE_URL=… pnpm admin <lệnh>` | Công cụ quản trị: `app create --name`, `key issue --app`, `key revoke --key`, `id decode`, `id encode --kind` (chạy không tham số để xem cách dùng) |
