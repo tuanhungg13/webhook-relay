@@ -9,11 +9,7 @@ import type {
   IngestOutcome,
   NewEvent,
 } from '../../ports/event-store.port.js';
-import type { TransactionStep } from '../../../../platform/transaction.js';
-import {
-  toTransaction,
-  withTransaction,
-} from '../../../../adapters/postgres/transaction.js';
+import { withTransaction } from '../../../../adapters/postgres/transaction.js';
 
 /** Một dòng `events` (không payload) như `pg` trả về. */
 interface EventRow {
@@ -36,22 +32,22 @@ interface ExistingKeyRow {
 }
 
 /**
- * Hiện thực port `EventStore` bằng Postgres (bảng `events`, `idempotency_keys`).
+ * Hiện thực port `EventStore` bằng Postgres (bảng `events`, `idempotency_keys`, `outbox`).
  * TypeID đổi sang UUID ở đây (DAT-03); giá trị truyền qua tham số `$n` để chống SQL injection.
  */
 export class PostgresEventStore implements EventStore {
   constructor(private readonly pool: pg.Pool) {}
 
   /**
-   * Nhận sự kiện trong một transaction: khóa idempotency → sự kiện → `onCreated` (ING-02).
+   * Nhận sự kiện trong một transaction: khóa idempotency → sự kiện → outbox (ING-02).
    *
    * Khóa ghi TRƯỚC sự kiện (ING-03.6): request thua cuộc đụng khóa là dừng ngay, không bao giờ
    * ghi payload. Khóa ngoại tới sự kiện được hoãn tới COMMIT nên thứ tự này hợp lệ.
    */
-  ingest(
-    input: { event: NewEvent; idempotency: IdempotencyClaim | null },
-    onCreated: TransactionStep,
-  ): Promise<IngestOutcome> {
+  ingest(input: {
+    event: NewEvent;
+    idempotency: IdempotencyClaim | null;
+  }): Promise<IngestOutcome> {
     const { event, idempotency } = input;
     return withTransaction(this.pool, async (client) => {
       if (idempotency) {
@@ -59,7 +55,7 @@ export class PostgresEventStore implements EventStore {
         if (!claimed) return readExistingKey(client, event.appId, idempotency);
       }
       await insertEvent(client, event);
-      await onCreated(toTransaction(client));
+      await insertOutbox(client, event);
       return { status: 'created' };
     });
   }
@@ -184,17 +180,16 @@ async function readExistingKey(
 }
 
 /**
- * Ghi sự kiện. `dispatched_at = created_at`: giai đoạn 1 fan-out ngay trong transaction này
- * (`onCreated`) nên sự kiện coi như đã fan-out (giai đoạn 2 đổi sang outbox). Payload gửi dạng chuỗi JSON
- * rồi ép `::jsonb`, để `pg` không tự đổi object theo cách khác.
+ * Ghi sự kiện. `dispatched_at` để rỗng: chưa tạo delivery nào, dispatcher làm sau rồi mới đánh dấu.
+ * Payload gửi dạng chuỗi JSON rồi ép `::jsonb`, để `pg` không tự đổi object theo cách khác.
  */
 async function insertEvent(
   client: pg.PoolClient,
   event: NewEvent,
 ): Promise<void> {
   await client.query(
-    `INSERT INTO events (id, app_id, customer_id, type, payload, created_at, dispatched_at)
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $6)`,
+    `INSERT INTO events (id, app_id, customer_id, type, payload, created_at)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
     [
       idToUuid(event.id),
       idToUuid(event.appId),
@@ -203,6 +198,17 @@ async function insertEvent(
       JSON.stringify(event.payload),
       event.createdAt,
     ],
+  );
+}
+
+/** Ghi dòng outbox: lời nhắc cho relay rằng sự kiện này chưa được chuyển sang hàng đợi (D-06). */
+async function insertOutbox(
+  client: pg.PoolClient,
+  event: NewEvent,
+): Promise<void> {
+  await client.query(
+    'INSERT INTO outbox (event_id, created_at) VALUES ($1, $2)',
+    [idToUuid(event.id), event.createdAt],
   );
 }
 

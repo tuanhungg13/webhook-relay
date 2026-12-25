@@ -1,14 +1,23 @@
 import type pg from 'pg';
-import { type Id, idToUuid } from '../../../../core/id.js';
+import { type Id, idFromUuid, idToUuid } from '../../../../core/id.js';
+import { clientOf } from '../../../../adapters/postgres/transaction.js';
+import type { Transaction } from '../../../../platform/transaction.js';
 import type {
   EventContent,
   EventContentReader,
+  EventDispatchMarker,
   EventOwnership,
+  EventRoute,
+  EventRouteReader,
 } from '../../contract/ingestion.contract.js';
 
 /** Hiện thực các contract mà module ingestion mở cho module khác, trên bảng `events`. */
 export class PostgresEventContracts
-  implements EventContentReader, EventOwnership
+  implements
+    EventContentReader,
+    EventOwnership,
+    EventRouteReader,
+    EventDispatchMarker
 {
   constructor(private readonly pool: pg.Pool) {}
 
@@ -29,6 +38,37 @@ export class PostgresEventContracts
       createdAt: row.created_at,
       payload: row.payload,
     };
+  }
+
+  /** Tra bằng khóa chính, chỉ các cột cần cho fan-out. */
+  async findRoute(id: Id<'event'>): Promise<EventRoute | null> {
+    const { rows } = await this.pool.query<{
+      app_id: string;
+      customer_id: string;
+      type: string;
+    }>('SELECT app_id, customer_id, type FROM events WHERE id = $1', [
+      idToUuid(id),
+    ]);
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      appId: idFromUuid('app', row.app_id),
+      customerId: row.customer_id,
+      type: row.type,
+    };
+  }
+
+  /** `dispatched_at IS NULL`: fan-out chạy lặp thì giữ mốc lần đầu. */
+  async markDispatched(
+    id: Id<'event'>,
+    at: Date,
+    tx: Transaction,
+  ): Promise<void> {
+    await clientOf(tx).query(
+      `UPDATE events SET dispatched_at = $2
+       WHERE id = $1 AND dispatched_at IS NULL`,
+      [idToUuid(id), at],
+    );
   }
 
   /** Tra bằng khóa chính, không đọc payload. */

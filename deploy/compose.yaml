@@ -13,6 +13,7 @@ x-tools: &tools
   build: { context: .., target: build }
 
 x-database-url: &database-url postgres://whr:whr@postgres:5432/whr
+x-redis-url: &redis-url redis://:whr@redis:6379
 
 # Shortened schedule (spec 08 waits up to 10 hours): 4 attempts in about 12 seconds.
 x-retry-delays: &retry-delays 2s,4s,6s
@@ -23,6 +24,19 @@ x-app-env: &app-env
   ALLOW_INSECURE_HTTP: 'true'
   SSRF_ALLOWLIST: 10.213.77.10/32 # the mock receiver only; postgres and api stay blocked
   NODE_OPTIONS: --max-old-space-size=256 # NODE-07: below mem_limit
+
+# Processes between the database and the queue: no HTTP, so no SSRF settings.
+x-pipeline: &pipeline
+  <<: *app
+  environment:
+    DATABASE_URL: *database-url
+    REDIS_URL: *redis-url
+    NODE_OPTIONS: --max-old-space-size=256
+  mem_limit: 512m
+  restart: on-failure # NODE-05: the process exits on a fatal error and relies on this
+  depends_on:
+    migrate: { condition: service_completed_successfully }
+    redis: { condition: service_healthy }
 
 services:
   postgres:
@@ -38,6 +52,29 @@ services:
       - postgres-data:/var/lib/postgresql
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U whr -d whr']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Queues only: losing this data delays work but loses none (D-02).
+  redis:
+    image: redis:8.10.0-alpine3.23 # DEP-20: pinned
+    command:
+      - redis-server
+      - --requirepass whr
+      - --appendonly yes # DEP-30: on disk, synced every second
+      - --appendfsync everysec
+      - --maxmemory 256mb
+      - --maxmemory-policy noeviction # DEP-31: refuse writes, never drop queued work silently
+      - --databases 512 # integration tests take one each
+    environment:
+      REDISCLI_AUTH: whr
+    ports:
+      - '127.0.0.1:6381:6379' # dev only (SEC-40)
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD-SHELL', 'redis-cli ping | grep -q PONG']
       interval: 2s
       timeout: 3s
       retries: 30
@@ -65,6 +102,18 @@ services:
       retries: 30
     depends_on:
       migrate: { condition: service_completed_successfully }
+
+  relay:
+    <<: *pipeline
+    command: ['node', 'dist/apps/relay/main.js']
+
+  dispatcher:
+    <<: *pipeline
+    command: ['node', 'dist/apps/dispatcher/main.js']
+
+  reconciler:
+    <<: *pipeline
+    command: ['node', 'dist/apps/reconciler/main.js']
 
   worker:
     <<: *app
@@ -104,6 +153,8 @@ services:
       EVENTS: ${EVENTS:-1000}
     depends_on:
       api: { condition: service_healthy }
+      relay: { condition: service_started }
+      dispatcher: { condition: service_started }
       worker: { condition: service_started }
       mock-receiver: { condition: service_healthy }
 
@@ -118,3 +169,4 @@ networks:
 
 volumes:
   postgres-data:
+  redis-data:

@@ -19,13 +19,9 @@ export interface SubscriptionQuery {
 /** Tìm endpoint sẽ nhận một sự kiện, dùng khi fan-out (DIS-04). */
 export interface EndpointSubscriptions {
   /**
-   * ID các endpoint khớp `query`, chưa xóa mềm và không bị vô hiệu hóa; không có thì `[]`.
-   * Đọc trong transaction `tx` của bên gọi.
+   * ID các endpoint khớp `query` ngay lúc hỏi, chưa xóa mềm và không bị vô hiệu hóa; không có thì `[]`.
    */
-  findSubscribed(
-    query: SubscriptionQuery,
-    tx: Transaction,
-  ): Promise<Id<'endpoint'>[]>;
+  findSubscribed(query: SubscriptionQuery): Promise<Id<'endpoint'>[]>;
 }
 
 /**

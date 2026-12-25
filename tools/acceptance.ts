@@ -224,14 +224,24 @@ function isOpen(delivery: DeliverySummary): boolean {
 }
 
 /**
- * Hỏi API tới khi mọi delivery kết thúc hoặc hết `timeoutMs`, trả về delivery của từng sự kiện. Hết
- * hạn mà vẫn còn delivery dang dở là vi phạm INV-2.
+ * Hỏi API tới khi sự kiện nào cũng đủ delivery và mọi delivery đã kết thúc, hoặc hết `timeoutMs`; trả về
+ * delivery của từng sự kiện. Hết hạn mà chưa xong là vi phạm INV-2.
+ *
+ * Phải đếm đủ số delivery: fan-out chạy sau khi API trả `202`, nên sự kiện chưa được fan-out có 0
+ * delivery và trông y như đã xong.
  */
 async function waitUntilSettled(
   call: CallApi,
   events: SentEvent[],
+  endpoints: TestEndpoint[],
   timeoutMs: number,
 ): Promise<Map<string, DeliverySummary[]>> {
+  /** Sự kiện còn thiếu delivery hoặc còn delivery dang dở. */
+  const isUnsettled = ({ id, customer }: SentEvent) => {
+    const found = deliveries.get(id)!;
+    const expected = endpoints.filter((e) => e.customer === customer).length;
+    return found.length < expected || found.some(isOpen);
+  };
   const deliveries = new Map<string, DeliverySummary[]>();
   const deadline = performance.now() + timeoutMs;
   let open = events;
@@ -243,7 +253,7 @@ async function waitUntilSettled(
       );
       deliveries.set(id, event.deliveries);
     });
-    open = open.filter(({ id }) => deliveries.get(id)!.some(isOpen));
+    open = open.filter(isUnsettled);
     if (open.length === 0 || performance.now() > deadline) break;
     await sleep(POLL_MS);
   }
@@ -372,6 +382,7 @@ async function main(): Promise<void> {
   const deliveries = await waitUntilSettled(
     call,
     events,
+    endpoints,
     SETTLE_BASE_MS + 2 * retryMs + eventCount * SETTLE_PER_EVENT_MS,
   );
 

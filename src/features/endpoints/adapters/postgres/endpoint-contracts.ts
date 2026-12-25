@@ -37,11 +37,8 @@ export class PostgresEndpointContracts
   constructor(private readonly pool: pg.Pool) {}
 
   /** Dùng chỉ mục `endpoints_by_customer`; `$3 = ANY(event_types)`: loại sự kiện nằm trong mảng. */
-  async findSubscribed(
-    query: SubscriptionQuery,
-    tx: Transaction,
-  ): Promise<Id<'endpoint'>[]> {
-    const { rows } = await clientOf(tx).query<{ id: string }>(
+  async findSubscribed(query: SubscriptionQuery): Promise<Id<'endpoint'>[]> {
+    const { rows } = await this.pool.query<{ id: string }>(
       `SELECT id FROM endpoints
        WHERE app_id = $1 AND customer_id = $2
          AND deleted_at IS NULL AND disabled_at IS NULL

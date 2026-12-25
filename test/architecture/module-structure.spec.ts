@@ -39,6 +39,15 @@ const UNCHECKED_PORTS: Record<string, string[]> = {
     `${DELIVERY}/adapters/postgres/delivery-store.ts`,
     `${DELIVERY}/use-cases/deliver.use-case.ts`,
   ],
+  // Chỉ dispatcher: ID sự kiện lấy từ hàng đợi, không từ App.
+  EventRouteReader: [
+    `${DELIVERY}/use-cases/fan-out-event.use-case.ts`,
+    'src/features/ingestion/adapters/postgres/event-contracts.ts',
+  ],
+  EventDispatchMarker: [
+    `${DELIVERY}/use-cases/fan-out-event.use-case.ts`,
+    'src/features/ingestion/adapters/postgres/event-contracts.ts',
+  ],
   // Endpoint do `findSubscribed` trả về, đã lọc đúng app và customer.
   PendingDeliveryStore: [
     `${DELIVERY}/adapters/postgres/pending-delivery-store.ts`,

@@ -11,7 +11,7 @@ Node.js ≥ 24.15, pnpm, Docker (có Compose).
 ## Chạy thử cả hệ thống
 
 ```sh
-pnpm stack:up      # postgres, migrate, api, 2 worker, mock receiver
+pnpm stack:up      # postgres, redis, migrate, api, relay, dispatcher, reconciler, 2 worker, mock receiver
 pnpm acceptance    # gửi 1.000 sự kiện, đối chiếu hai bên, in PASS hoặc FAIL
 ```
 
@@ -19,6 +19,10 @@ pnpm acceptance    # gửi 1.000 sự kiện, đối chiếu hai bên, in PASS h
 - Mock receiver chỉ gọi được từ trong Compose, vd endpoint `http://mock-receiver:8081/ok?ep=1` hoặc `/status/500?ep=2`. Mọi địa chỉ nội bộ khác vẫn bị chặn (SSRF). Chưa đăng ký secret với nó thì webhook nhận `401`; cách đăng ký xem `tools/mock-receiver.ts`.
 - Lịch retry trong Compose rút gọn còn `2s,4s,6s`; mặc định của `worker` vẫn là lịch thật (tới 10 giờ).
 - `EVENTS=10000 pnpm acceptance` để chạy nhiều hơn. Mỗi lượt tạo một app mới và để lại dữ liệu trong database local.
+
+## Đường đi của một sự kiện
+
+`api` lưu sự kiện và một dòng outbox → `relay` chuyển sang hàng đợi Redis → `dispatcher` tạo một delivery cho mỗi endpoint khớp → `worker` ký, gửi, hẹn gửi lại. `reconciler` tìm việc bị lạc (vd Redis mất dữ liệu) và đẩy lại. Postgres luôn là bản đúng; mất Redis chỉ làm chậm chứ không mất việc.
 
 ## Biến môi trường của `api` và công cụ có Postgres
 
@@ -35,6 +39,8 @@ pnpm acceptance    # gửi 1.000 sự kiện, đối chiếu hai bên, in PASS h
 | `SECRET_ROTATION_GRACE` | `24h` | Secret cũ còn hiệu lực bao lâu sau khi xoay (SEC-22) |
 | `IDEMPOTENCY_TTL` | `24h` | Khóa idempotency của sự kiện có hiệu lực bao lâu; gửi lại cùng khóa sau đó tạo sự kiện mới (API-21). `api` và `reconciler` phải cùng giá trị |
 
+`relay`, `dispatcher`, `reconciler` cần thêm `REDIS_URL` (vd `redis://:whr@localhost:6381`); các biến còn lại xem `src/apps/<tiến trình>/config.ts`.
+
 ## Lệnh
 
 | Lệnh | Việc |
@@ -45,8 +51,8 @@ pnpm acceptance    # gửi 1.000 sự kiện, đối chiếu hai bên, in PASS h
 | `pnpm stack:up` · `pnpm acceptance` | Bật cả hệ thống bằng Docker · bật rồi chạy bài nghiệm thu |
 | `pnpm check` | Typecheck + lint + lint ranh giới kiến trúc + unit test (gồm test quyền sở hữu bảng) + e2e |
 | `pnpm lint:arch` | Chỉ kiểm tra ranh giới import giữa các khu vực và module (ARCH-12, ARCH-20) |
-| `pnpm db:up` · `pnpm db:down` | Bật riêng Postgres local · tắt mọi container của dự án (`deploy/compose.yaml`), dữ liệu giữ nguyên |
+| `pnpm db:up` · `pnpm db:down` | Bật riêng Postgres (cổng 5432) và Redis (cổng 6381) local · tắt mọi container của dự án (`deploy/compose.yaml`), dữ liệu giữ nguyên |
 | `DATABASE_URL=postgres://whr:whr@localhost:5432/whr pnpm db:migrate` | Build rồi chạy migration |
-| `pnpm test:integration` | Integration test trên Postgres thật (cần `pnpm db:up`) |
+| `pnpm test:integration` | Integration test trên Postgres và Redis thật (cần `pnpm db:up`) |
 | `pnpm build` rồi `DATABASE_URL=… pnpm admin <lệnh>` | Công cụ quản trị: `app create --name`, `key issue --app`, `key revoke --key`, `id decode`, `id encode --kind` (chạy không tham số để xem cách dùng) |
 | `pnpm db:schema` | Sinh lại `src/adapters/postgres/schema.sql` (ảnh chụp schema hiện tại) sau khi thêm migration |

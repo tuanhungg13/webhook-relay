@@ -17,6 +17,9 @@ import type {
   EventDelivery,
 } from '../../src/features/ingestion/contract/ingestion.contract.js';
 
+import type { TransactionStep } from '../../src/platform/transaction.js';
+import { FAKE_TX } from './fake-transaction.js';
+
 /** Một attempt đã lưu kèm delivery nó thuộc về. */
 export interface StoredAttempt {
   deliveryId: Id<'delivery'>;
@@ -37,9 +40,20 @@ export class InMemoryDeliveryQueryStore
   /** Mọi attempt, không theo thứ tự nào. */
   readonly attempts: StoredAttempt[] = [];
 
-  /** Thêm các delivery `pending` đến hạn ngay lúc tạo. */
-  insertPending({ eventId, createdAt, targets }: NewDeliveries): Promise<void> {
+  /**
+   * Thêm các delivery `pending` đến hạn ngay lúc tạo, bỏ qua cặp (sự kiện, endpoint) đã có. Bộ nhớ
+   * không hủy được, nên `onCreated` chạy TRƯỚC khi ghi: nó ném lỗi thì chưa có gì được lưu.
+   */
+  async createPending(
+    { eventId, createdAt, targets }: NewDeliveries,
+    onCreated: TransactionStep,
+  ): Promise<void> {
+    await onCreated(FAKE_TX);
     for (const { id, endpointId } of targets) {
+      const exists = this.deliveries.some(
+        (d) => d.eventId === eventId && d.endpointId === endpointId,
+      );
+      if (exists) continue;
       this.deliveries.push({
         id,
         eventId,
@@ -53,7 +67,6 @@ export class InMemoryDeliveryQueryStore
         updatedAt: createdAt,
       });
     }
-    return Promise.resolve();
   }
 
   /** Delivery theo ID; luôn trả bản sao như Postgres. */

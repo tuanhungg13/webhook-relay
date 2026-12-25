@@ -5,9 +5,10 @@ import type { Transaction } from '../../../platform/transaction.js';
  * Contract của module ingestion (ARCH-12). Các bảng `events`, `idempotency_keys`, `outbox` chỉ
  * module này được đọc/ghi (ARCH-16). Có hai loại interface:
  *
- * - Module này LÀM, module khác gọi: `EventContentReader`, `EventOwnership`.
- * - Module này GỌI, module khác làm: `EventAcceptedHandler`, `EventDeliveryReader`. Khai báo ở đây
- *   để ingestion không phải import delivery; nếu import thì hai module phụ thuộc vòng vào nhau.
+ * - Module này LÀM, module khác gọi: `EventContentReader`, `EventOwnership`, `EventRouteReader`,
+ *   `EventDispatchMarker`.
+ * - Module này GỌI, module khác làm: `EventDeliveryReader`. Khai báo ở đây để ingestion không phải
+ *   import delivery; nếu import thì hai module phụ thuộc vòng vào nhau.
  */
 
 /** Nội dung một sự kiện, đủ để dựng body webhook. */
@@ -30,25 +31,29 @@ export interface EventOwnership {
   eventBelongsToApp(appId: Id<'app'>, id: Id<'event'>): Promise<boolean>;
 }
 
-/** Sự kiện vừa được nhận, đủ để quyết định gửi tới đâu (không kèm payload). */
-export interface AcceptedEvent {
-  id: Id<'event'>;
+/** Phần của sự kiện đủ để quyết định gửi tới đâu. */
+export interface EventRoute {
   appId: Id<'app'>;
   customerId: string;
   type: string;
-  createdAt: Date;
 }
 
-/**
- * Bên xử lý tiếp sau khi một sự kiện mới được lưu (giai đoạn 1: tạo delivery). Module delivery
- * hiện thực interface này.
- */
-export interface EventAcceptedHandler {
+/** Đọc sự kiện để tìm endpoint nhận nó. */
+export interface EventRouteReader {
   /**
-   * Chạy TRONG transaction nhận sự kiện: ném lỗi thì sự kiện và khóa idempotency cũng bị hủy, nên
-   * không bao giờ có sự kiện đã nhận mà mất phần xử lý tiếp (ING-02).
+   * Sự kiện `id` thuộc app, customer, loại nào; `null` nếu không còn. Không đọc payload (tới 256 KiB)
+   * vì fan-out không cần.
    */
-  onEventAccepted(event: AcceptedEvent, tx: Transaction): Promise<void>;
+  findRoute(id: Id<'event'>): Promise<EventRoute | null>;
+}
+
+/** Ghi nhận sự kiện đã được fan-out. */
+export interface EventDispatchMarker {
+  /**
+   * Đánh dấu đã fan-out lúc `at`, trong transaction `tx` của bên gọi: có delivery là có dấu, không bao
+   * giờ có cái này mà thiếu cái kia. Đã đánh dấu rồi thì giữ mốc cũ.
+   */
+  markDispatched(id: Id<'event'>, at: Date, tx: Transaction): Promise<void>;
 }
 
 /**

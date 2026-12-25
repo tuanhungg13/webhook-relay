@@ -1,12 +1,8 @@
 import { newId } from '../../../core/id.js';
 import { InMemoryEventStore } from '../../../../test/fakes/in-memory-event-store.js';
-import type { AcceptedEvent } from '../contract/ingestion.contract.js';
 import { GetEvent } from './get-event.use-case.js';
 import { IngestEvent } from './ingest-event.use-case.js';
 import { ListEvents } from './list-events.use-case.js';
-
-/** Bên xử lý tiếp không làm gì, cho các ca chỉ quan tâm tới việc lưu sự kiện. */
-const ignoreAccepted = { onEventAccepted: () => Promise.resolve() };
 
 describe('IngestEvent', () => {
   const HOUR_MS = 3_600_000;
@@ -20,29 +16,19 @@ describe('IngestEvent', () => {
     idempotencyKey: 'k1',
   };
 
-  /**
-   * Use case với đồng hồ chỉnh tay được (`advance`) trên store giả rỗng; `accepted` ghi lại các sự
-   * kiện đã giao cho bên xử lý tiếp.
-   */
+  /** Use case với đồng hồ chỉnh tay được (`advance`) trên store giả rỗng. */
   function setup() {
     const store = new InMemoryEventStore();
-    const accepted: AcceptedEvent[] = [];
     const clock = { current: new Date('2026-10-07T10:00:00Z') };
     const useCase = new IngestEvent(
       store,
       { now: () => clock.current },
       { idempotencyTtlMs: TTL_MS },
-      {
-        onEventAccepted: (event) => {
-          accepted.push(event);
-          return Promise.resolve();
-        },
-      },
     );
     const advance = (ms: number) => {
       clock.current = new Date(clock.current.getTime() + ms);
     };
-    return { store, useCase, advance, clock, accepted };
+    return { store, useCase, advance, clock };
   }
 
   it('creates an event with an evt_ ID and the clock time', async () => {
@@ -58,8 +44,8 @@ describe('IngestEvent', () => {
   });
 
   // Luật payload nằm ở use case chứ không ở controller, nên cửa vào nào cũng bị kiểm (D-12).
-  it('rejects a bad payload without storing or handing over anything (D-09)', async () => {
-    const { store, useCase, accepted } = setup();
+  it('rejects a bad payload without storing anything (D-09)', async () => {
+    const { store, useCase } = setup();
     const ingest = vi.spyOn(store, 'ingest');
 
     expect(
@@ -73,24 +59,6 @@ describe('IngestEvent', () => {
       },
     });
     expect(ingest).not.toHaveBeenCalled();
-    expect(accepted).toEqual([]);
-  });
-
-  it('hands each new event to the accepted handler once, not its retries', async () => {
-    const { useCase, accepted } = setup();
-    const first = await useCase.execute(input);
-    await useCase.execute(input);
-
-    if (first.status !== 'created') throw new Error(first.status);
-    expect(accepted).toEqual([
-      expect.objectContaining({
-        id: first.id,
-        appId,
-        customerId: 'cus_1',
-        type: 'order.created',
-        createdAt: first.createdAt,
-      }),
-    ]);
   });
 
   it('returns the first event for a retry with the same key and content', async () => {
@@ -163,7 +131,6 @@ describe('ListEvents', () => {
           new Date(Date.parse('2026-10-07T10:00:00Z') + 1000 * second++),
       },
       { idempotencyTtlMs: 1000 },
-      ignoreAccepted,
     );
     for (let i = 0; i < 3; i++) {
       await ingest.execute({
@@ -211,7 +178,6 @@ describe('GetEvent', () => {
       store,
       { now: () => new Date('2026-10-07T10:00:00Z') },
       { idempotencyTtlMs: 1000 },
-      ignoreAccepted,
     ).execute({ appId, customerId: 'cus_1', type: 'a.b', payload: { x: 1 } });
     if (ingested.status !== 'created') throw new Error(ingested.status);
     const delivery = {

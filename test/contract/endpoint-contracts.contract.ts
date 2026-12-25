@@ -64,19 +64,12 @@ export function describeEndpointContracts(
       await h.store.softDelete(appId, await add(), at);
       await h.store.disable(appId, await add(), at);
 
-      let found: Id<'endpoint'>[] = [];
-      await h.inTransaction(async (tx) => {
-        found = await h.contracts.findSubscribed(
-          { appId, customerId: 'cus_1', type: 'order.created' },
-          tx,
-        );
-      });
+      const query = { appId, customerId: 'cus_1', type: 'order.created' };
+      const found = await h.contracts.findSubscribed(query);
       expect(found.sort()).toEqual([match1, match2].sort());
-
-      await h.inTransaction(async (tx) => {
-        const query = { appId, customerId: 'cus_none', type: 'order.created' };
-        expect(await h.contracts.findSubscribed(query, tx)).toEqual([]);
-      });
+      expect(
+        await h.contracts.findSubscribed({ ...query, customerId: 'cus_none' }),
+      ).toEqual([]);
     });
 
     it('MC2: findTarget returns the current url and secrets of an active endpoint (WRK-06)', async () => {

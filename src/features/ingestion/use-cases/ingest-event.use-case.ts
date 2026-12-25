@@ -5,7 +5,6 @@ import {
 } from '../domain/event-payload.js';
 import { eventFingerprint } from '../domain/request-fingerprint.js';
 import type { Clock } from '../../../platform/clock.js';
-import type { EventAcceptedHandler } from '../contract/ingestion.contract.js';
 import type { EventStore } from '../ports/event-store.port.js';
 
 /** Dữ liệu gửi sự kiện, đã qua kiểm định dạng từng trường ở cửa vào; payload do use case kiểm. */
@@ -35,19 +34,18 @@ export interface IngestEventOptions {
 }
 
 /**
- * Use case: App báo một sự kiện của customer; hệ thống lưu rồi giao cho `onAccepted` xử lý tiếp
- * (module delivery tạo delivery cho endpoint khớp).
+ * Use case: App báo một sự kiện của customer; hệ thống lưu kèm một dòng outbox. Việc tìm endpoint và
+ * tạo delivery do dispatcher làm sau (ING-06), nên khách nhiều endpoint cũng không làm API chậm đi.
  */
 export class IngestEvent {
   constructor(
     private readonly store: EventStore,
     private readonly clock: Clock,
     private readonly options: IngestEventOptions,
-    private readonly onAccepted: EventAcceptedHandler,
   ) {}
 
   /**
-   * Kiểm payload, tính dấu vân tay, sinh ID rồi lưu sự kiện và chạy `onAccepted` trong cùng một transaction.
+   * Kiểm payload, tính dấu vân tay, sinh ID rồi lưu sự kiện.
    *
    * Không có `idempotencyKey` thì luôn tạo sự kiện mới (ING-05). Có khóa thì khóa cũ hơn
    * `IDEMPOTENCY_TTL` bị coi là hết hạn ngay tại đây, không chờ reconciler dọn (API-21).
@@ -76,9 +74,7 @@ export class IngestEvent {
             ),
           };
 
-    const outcome = await this.store.ingest({ event, idempotency }, (tx) =>
-      this.onAccepted.onEventAccepted(event, tx),
-    );
+    const outcome = await this.store.ingest({ event, idempotency });
     switch (outcome.status) {
       case 'created':
         return { status: 'created', id: event.id, createdAt: now };

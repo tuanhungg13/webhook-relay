@@ -231,6 +231,13 @@ module.exports = {
       to: { path: 'node_modules/(?:@types/)?pg/' },
     },
     {
+      name: 'redis-only-in-redis-adapters',
+      comment: 'D-03, D-30: only Redis adapters talk to Redis, so that another queue can replace it by adding adapters.',
+      severity: 'error',
+      from: { path: '^src/', pathNot: '^src/(?:adapters|features/[^/]+/adapters)/redis/' },
+      to: { path: 'node_modules/(?:redis|@redis/[^/]+)/' },
+    },
+    {
       name: 'platform-no-business',
       comment: 'ARCH table: platform is technical only and imports no other area.',
       severity: 'error',

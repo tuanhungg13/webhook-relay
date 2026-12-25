@@ -3,7 +3,6 @@ import { APP_GUARD } from '@nestjs/core';
 import pg from 'pg';
 import { PostgresAccessStore } from '../../features/access/adapters/postgres/access-store.js';
 import { PostgresDeliveryQueryStore } from '../../features/delivery/adapters/postgres/delivery-query-store.js';
-import { PostgresPendingDeliveryStore } from '../../features/delivery/adapters/postgres/pending-delivery-store.js';
 import { PostgresEndpointContracts } from '../../features/endpoints/adapters/postgres/endpoint-contracts.js';
 import { PostgresEndpointStore } from '../../features/endpoints/adapters/postgres/endpoint-store.js';
 import { PostgresEventContracts } from '../../features/ingestion/adapters/postgres/event-contracts.js';
@@ -14,7 +13,6 @@ import {
   DELIVERY_USE_CASES,
   type DeliveryUseCases,
 } from '../../features/delivery/http/deliveries.controller.js';
-import { FanOutEvent } from '../../features/delivery/use-cases/fan-out-event.use-case.js';
 import { GetDelivery } from '../../features/delivery/use-cases/get-delivery.use-case.js';
 import { ListDeliveries } from '../../features/delivery/use-cases/list-deliveries.use-case.js';
 import { OwnedDeliveries } from '../../features/delivery/use-cases/owned-deliveries.js';
@@ -142,9 +140,8 @@ function endpointUseCases(
 }
 
 /**
- * Lắp ba use case sự kiện vào cùng một `PostgresEventStore` và đồng hồ thật. Hai phần của module
- * delivery được cắm vào qua contract của ingestion: tạo delivery khi nhận sự kiện (`FanOutEvent`)
- * và đọc delivery tóm tắt khi xem sự kiện.
+ * Lắp ba use case sự kiện vào cùng một `PostgresEventStore` và đồng hồ thật. Phần đọc delivery tóm tắt
+ * khi xem sự kiện là của module delivery, cắm vào qua contract của ingestion.
  */
 function ingestionUseCases(
   pool: pg.Pool,
@@ -152,15 +149,7 @@ function ingestionUseCases(
 ): IngestionUseCases {
   const store = new PostgresEventStore(pool);
   return {
-    ingest: new IngestEvent(
-      store,
-      systemClock,
-      config,
-      new FanOutEvent(
-        new PostgresEndpointContracts(pool),
-        new PostgresPendingDeliveryStore(),
-      ),
-    ),
+    ingest: new IngestEvent(store, systemClock, config),
     get: new GetEvent(store, new PostgresDeliveryQueryStore(pool)),
     list: new ListEvents(store),
   };

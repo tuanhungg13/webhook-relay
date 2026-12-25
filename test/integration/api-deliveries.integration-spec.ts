@@ -10,6 +10,7 @@ import { Deliver } from '../../src/features/delivery/use-cases/deliver.use-case.
 import { idToUuid, parseId } from '../../src/core/id.js';
 import { systemClock } from '../../src/platform/clock.js';
 import { createLogger } from '../../src/platform/logger.js';
+import { fanOutPendingEvents } from '../support/fan-out.js';
 import { auth, useEndpointApi } from './endpoint-api-harness.js';
 
 /** Số delivery của ca lật trang H4 (KB4 của lát 7). */
@@ -35,7 +36,7 @@ describe('deliveries API on real Postgres', () => {
     return request(api.server()).get(path).set(auth(key));
   }
 
-  /** Tạo endpoint cho `customer` bằng key `key`, gửi một sự kiện; trả ID endpoint và sự kiện. */
+  /** Tạo endpoint cho `customer` bằng key `key`, gửi một sự kiện và fan-out; trả ID endpoint và sự kiện. */
   async function endpointWithEvent(customer: string, key = api.keyA) {
     const endpoint = await api.create(customer, key);
     const event = await request(api.server())
@@ -47,6 +48,7 @@ describe('deliveries API on real Postgres', () => {
         payload: { order_id: 'o1' },
       })
       .expect(202);
+    await fanOutPendingEvents(api.pool());
     return { endpointId: endpoint.id, eventId: event.body.id as string };
   }
 

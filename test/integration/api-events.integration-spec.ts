@@ -1,5 +1,6 @@
 import type { Server } from 'node:http';
 import request from 'supertest';
+import { fanOutPendingEvents } from '../support/fan-out.js';
 import { auth, useEndpointApi } from './endpoint-api-harness.js';
 
 /** Body gửi sự kiện hợp lệ cho `customer`, ghi đè được từng trường. */
@@ -46,7 +47,7 @@ describe('events API on real Postgres', () => {
     return response.body.id as string;
   }
 
-  it('H1: 202 {id, created_at} and exactly one pending delivery per matching endpoint', async () => {
+  it('H1: 202 {id, created_at}, no delivery yet, then one pending delivery per matching endpoint after fan-out', async () => {
     const ep1 = await createEndpoint('cus_h1', ['order.created']);
     const ep2 = await createEndpoint('cus_h1', ['order.created', 'order.paid']);
     await createEndpoint('cus_h1', ['order.paid']);
@@ -59,10 +60,17 @@ describe('events API on real Postgres', () => {
     );
     expect(response.headers['x-request-id']).toBeTruthy();
 
-    const detail = await request(api.server())
-      .get(`/v1/events/${response.body.id}`)
-      .set(auth(api.keyA))
-      .expect(200);
+    /** Chi tiết sự kiện vừa gửi. */
+    const readEvent = () =>
+      request(api.server())
+        .get(`/v1/events/${response.body.id}`)
+        .set(auth(api.keyA))
+        .expect(200);
+    // API không tìm endpoint (ING-06): delivery chỉ có sau khi dispatcher xử lý.
+    expect((await readEvent()).body.deliveries).toEqual([]);
+    await fanOutPendingEvents(api.pool());
+
+    const detail = await readEvent();
     expect(detail.body).toMatchObject({
       id: response.body.id,
       customer_id: 'cus_h1',
@@ -238,6 +246,7 @@ describe('events API on real Postgres', () => {
 
   it('H6: a customer without endpoints still gets 202 and no deliveries', async () => {
     const response = await post(eventBody('cus_h6_nobody')).expect(202);
+    await fanOutPendingEvents(api.pool());
     const detail = await request(api.server())
       .get(`/v1/events/${response.body.id}`)
       .set(auth(api.keyA))

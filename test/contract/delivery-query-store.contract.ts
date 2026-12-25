@@ -9,7 +9,7 @@ import type {
   DeliveryListQuery,
   DeliveryQueryStore,
 } from '../../src/features/delivery/ports/delivery-query-store.port.js';
-import type { NewDeliveries } from '../../src/features/delivery/ports/pending-delivery-store.port.js';
+import type { PendingDeliveryStore } from '../../src/features/delivery/ports/pending-delivery-store.port.js';
 import type { EventDeliveryReader } from '../../src/features/ingestion/contract/ingestion.contract.js';
 
 /** Mốc thời gian gốc của các ca test; delivery dựng cách mốc này vài giây. */
@@ -41,8 +41,7 @@ export interface DeliveryQueryStoreHarness {
   store: DeliveryQueryStore;
   /** Contract mà delivery hiện thực cho module ingestion. */
   eventDeliveries: EventDeliveryReader;
-  /** `PendingDeliveryStore.insertPending` chạy trong một transaction đã commit. */
-  insertPending: (deliveries: NewDeliveries) => Promise<void>;
+  pending: PendingDeliveryStore;
   addEndpoint: () => Promise<Id<'endpoint'>>;
   addEvent: () => Promise<Id<'event'>>;
   /** Dựng delivery, trả delivery đúng như store phải đọc ra. */
@@ -231,7 +230,7 @@ export function describeDeliveryQueryStoreContract(
       );
     });
 
-    it('DC4: insertPending creates due deliveries that listByEvent returns oldest first', async () => {
+    it('DC4: createPending creates due deliveries that listByEvent returns oldest first', async () => {
       const endpointIds = [await h.addEndpoint(), await h.addEndpoint()];
       const eventId = await h.addEvent();
       const targets = endpointIds.map((endpointId, i) => ({
@@ -240,7 +239,12 @@ export function describeDeliveryQueryStoreContract(
       }));
 
       expect(await h.eventDeliveries.listByEvent(eventId)).toEqual([]);
-      await h.insertPending({ eventId, createdAt: BASE, targets });
+      const step = vi.fn(() => Promise.resolve());
+      await h.pending.createPending(
+        { eventId, createdAt: BASE, targets },
+        step,
+      );
+      expect(step).toHaveBeenCalledTimes(1);
 
       expect(await h.eventDeliveries.listByEvent(eventId)).toEqual(
         targets.map((target) => ({
@@ -260,6 +264,48 @@ export function describeDeliveryQueryStoreContract(
         createdAt: BASE,
         updatedAt: BASE,
       });
+    });
+
+    it('DC7: createPending again keeps the first deliveries and only adds new endpoints (DIS-02, DIS-04)', async () => {
+      const [first, second] = [await h.addEndpoint(), await h.addEndpoint()];
+      const eventId = await h.addEvent();
+      /** Fan-out lúc giây thứ `second` tới các endpoint; mỗi lần sinh ID delivery mới. */
+      const create = (at: number, endpointIds: Id<'endpoint'>[]) =>
+        h.pending.createPending(
+          {
+            eventId,
+            createdAt: atSecond(at),
+            targets: endpointIds.map((endpointId) => ({
+              id: newId('delivery', atSecond(at).getTime()),
+              endpointId,
+            })),
+          },
+          () => Promise.resolve(),
+        );
+
+      await create(0, [first]);
+      const [original] = await h.eventDeliveries.listByEvent(eventId);
+      await create(1, [first, second]);
+
+      const deliveries = await h.eventDeliveries.listByEvent(eventId);
+      expect(deliveries).toEqual([
+        original,
+        expect.objectContaining({ endpointId: second }),
+      ]);
+    });
+
+    it('DC8: a failing onCreated cancels every delivery', async () => {
+      const endpointId = await h.addEndpoint();
+      const eventId = await h.addEvent();
+      const targets = [{ id: newId('delivery', BASE.getTime()), endpointId }];
+
+      await expect(
+        h.pending.createPending({ eventId, createdAt: BASE, targets }, () =>
+          Promise.reject(new Error('marking failed')),
+        ),
+      ).rejects.toThrow('marking failed');
+
+      expect(await h.eventDeliveries.listByEvent(eventId)).toEqual([]);
     });
   });
 }

@@ -7,7 +7,6 @@ import { DnsHostResolver } from '../../src/adapters/dns/dns-host-resolver.js';
 import { SafeHttpSender } from '../../src/features/delivery/adapters/http-sender/safe-http-sender.js';
 import { PostgresAccessStore } from '../../src/features/access/adapters/postgres/access-store.js';
 import { PostgresDeliveryStore } from '../../src/features/delivery/adapters/postgres/delivery-store.js';
-import { PostgresPendingDeliveryStore } from '../../src/features/delivery/adapters/postgres/pending-delivery-store.js';
 import { PostgresEndpointContracts } from '../../src/features/endpoints/adapters/postgres/endpoint-contracts.js';
 import { PostgresEndpointStore } from '../../src/features/endpoints/adapters/postgres/endpoint-store.js';
 import { PostgresEventContracts } from '../../src/features/ingestion/adapters/postgres/event-contracts.js';
@@ -20,11 +19,11 @@ import { generateWebhookSecret } from '../../src/core/webhook-secret.js';
 import { signWebhook } from '../../src/features/delivery/domain/webhook-signature.js';
 import { CreateApp } from '../../src/features/access/use-cases/create-app.use-case.js';
 import { Deliver } from '../../src/features/delivery/use-cases/deliver.use-case.js';
-import { FanOutEvent } from '../../src/features/delivery/use-cases/fan-out-event.use-case.js';
 import { systemClock } from '../../src/platform/clock.js';
 import { createLogger } from '../../src/platform/logger.js';
 import { buildEndpoint } from '../contract/endpoint-store.contract.js';
 import { buildEvent } from '../contract/event-store.contract.js';
+import { createFanOut } from '../support/fan-out.js';
 import { createTestDatabase } from './postgres-test-db.js';
 
 /** Một request server cục bộ đã nhận. */
@@ -93,14 +92,8 @@ async function ingestFor(url: string) {
   const endpoint = buildEndpoint(appId, { url, secret: SECRET });
   await new PostgresEndpointStore(pool).insertWithinLimit(endpoint, 100);
   const event = buildEvent(appId, { createdAt: new Date() });
-  const fanOut = new FanOutEvent(
-    new PostgresEndpointContracts(pool),
-    new PostgresPendingDeliveryStore(),
-  );
-  await new PostgresEventStore(pool).ingest(
-    { event, idempotency: null },
-    (tx) => fanOut.onEventAccepted(event, tx),
-  );
+  await new PostgresEventStore(pool).ingest({ event, idempotency: null });
+  await createFanOut(pool).execute(event.id);
   const { rows } = await pool.query<{ id: string }>(
     'SELECT id FROM deliveries WHERE event_id = $1',
     [idToUuid(event.id)],
