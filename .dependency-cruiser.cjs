@@ -258,6 +258,22 @@ module.exports = {
       from: { path: '^src/', pathNot: ['^src/apps/', '^src/features/[^/]+/http/', '^src/platform/http/', NOT_TESTS] },
       to: { path: '@nestjs/' },
     },
+    // Công cụ đứng ngoài hệ thống và kiểm nó qua HTTP. Dùng chung code (vd hàm ký) thì cả hai cùng sai
+    // mà bài kiểm vẫn xanh.
+    {
+      name: 'tools-independent-of-src',
+      comment: 'D-27: tools check the system from outside; they never share its code.',
+      severity: 'error',
+      from: { path: '^tools/' },
+      to: { path: '^(src|test)/' },
+    },
+    {
+      name: 'src-knows-no-tools',
+      comment: 'D-27: the system never depends on its test tools.',
+      severity: 'error',
+      from: { path: '^src/' },
+      to: { path: '^tools/' },
+    },
     {
       name: 'no-circular',
       severity: 'error',

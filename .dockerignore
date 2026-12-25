@@ -1,0 +1,9 @@
+# Exclude everything, then allow what the build needs: a new file such as .env can never slip in.
+*
+!package.json
+!pnpm-lock.yaml
+!nest-cli.json
+!tsconfig.json
+!tsconfig.build.json
+!src
+!tools

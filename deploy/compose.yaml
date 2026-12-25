@@ -1,5 +1,28 @@
-# Local stack (spec 13). Services are added as the processes that need them are built.
+# Local stack (spec 13): `pnpm stack:up` runs it, `pnpm acceptance` checks it end to end.
+# Development only: weak password, plain http and an SSRF exception. SEC-05 refuses this
+# configuration when APP_ENV is production.
 name: webhook-relay
+
+x-app: &app
+  image: webhook-relay-app
+  build: { context: .., target: app }
+  stop_grace_period: 30s # DEP-23: longer than SHUTDOWN_TIMEOUT (25s)
+
+x-tools: &tools
+  image: webhook-relay-tools
+  build: { context: .., target: build }
+
+x-database-url: &database-url postgres://whr:whr@postgres:5432/whr
+
+# Shortened schedule (spec 08 waits up to 10 hours): 4 attempts in about 12 seconds.
+x-retry-delays: &retry-delays 2s,4s,6s
+
+x-app-env: &app-env
+  APP_ENV: development
+  DATABASE_URL: *database-url
+  ALLOW_INSECURE_HTTP: 'true'
+  SSRF_ALLOWLIST: 10.213.77.10/32 # the mock receiver only; postgres and api stay blocked
+  NODE_OPTIONS: --max-old-space-size=256 # NODE-07: below mem_limit
 
 services:
   postgres:
@@ -10,7 +33,7 @@ services:
       POSTGRES_PASSWORD: whr
       POSTGRES_DB: whr
     ports:
-      - '5432:5432' # dev only (SEC-40)
+      - '127.0.0.1:5432:5432' # dev only (SEC-40), not reachable from the network
     volumes:
       - postgres-data:/var/lib/postgresql
     healthcheck:
@@ -18,6 +41,80 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  migrate:
+    <<: *app
+    command: ['node', 'dist/apps/migrate/main.js']
+    environment:
+      DATABASE_URL: *database-url
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *app
+    command: ['node', 'dist/apps/api/main.js']
+    environment: *app-env
+    mem_limit: 512m
+    restart: on-failure # NODE-05: the process exits on a fatal error and relies on this
+    ports:
+      - '127.0.0.1:8080:8080'
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8080/readyz']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    <<: *app
+    command: ['node', 'dist/apps/worker/main.js']
+    environment:
+      <<: *app-env
+      MAX_ATTEMPTS: '4'
+      RETRY_DELAYS: *retry-delays
+    mem_limit: 512m
+    restart: on-failure # NODE-05: the process exits on a fatal error and relies on this
+    scale: 2
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  # Plays the customer's server and verifies every signature (spec 12). Not published.
+  mock-receiver:
+    <<: *tools
+    command: ['node', 'tools/mock-receiver.ts']
+    networks:
+      default: { ipv4_address: 10.213.77.10 }
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8081/_control/health']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # One-shot check, started only by `pnpm acceptance`.
+  acceptance:
+    <<: *tools
+    command: ['node', 'tools/acceptance.ts']
+    profiles: [acceptance]
+    environment:
+      DATABASE_URL: *database-url
+      API_URL: http://api:8080
+      RECEIVER_URL: http://mock-receiver:8081
+      RETRY_DELAYS: *retry-delays
+      EVENTS: ${EVENTS:-1000}
+    depends_on:
+      api: { condition: service_healthy }
+      worker: { condition: service_started }
+      mock-receiver: { condition: service_healthy }
+
+networks:
+  default:
+    ipam:
+      config:
+        # The SSRF exception needs a fixed address. Docker hands out addresses from the upper half
+        # only, so it can never give the mock receiver's address to another container.
+        - subnet: 10.213.77.0/24
+          ip_range: 10.213.77.128/25
 
 volumes:
   postgres-data:

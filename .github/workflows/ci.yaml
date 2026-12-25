@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6 # version comes from packageManager in package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.24.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Not a GitHub service container: the schema snapshot test runs pg_dump inside this one.
+      - run: pnpm db:up
+      # Types, lint, module boundaries (ARCH-20), unit and e2e tests.
+      - run: pnpm check
+      - run: pnpm test:integration
+      - run: pnpm format:check
+      - run: pnpm build
+
+  # Builds the images and sends 1,000 events through the whole stack (spec 14, phase 1).
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # Same commands as `pnpm acceptance`, without pnpm: it would install every package on the host.
+      - run: docker compose -f deploy/compose.yaml up -d --build --wait
+      - run: docker compose -f deploy/compose.yaml run --rm acceptance
+      - if: failure()
+        run: docker compose -f deploy/compose.yaml logs --no-color --tail 200
