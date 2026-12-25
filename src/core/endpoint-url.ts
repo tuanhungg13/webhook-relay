@@ -7,6 +7,13 @@ const HTTPS_PORT = 443;
 /** Cổng mặc định của http (chỉ được dùng khi bật `ALLOW_INSECURE_HTTP`). */
 const HTTP_PORT = 80;
 
+/**
+ * Ký tự không được có trong URL: ký tự điều khiển (`Cc`: NUL, tab, xuống dòng, DEL...) và surrogate
+ * lẻ (`Cs`: nửa cặp UTF-16 đứng một mình). Bộ parse URL không báo lỗi mà lặng lẽ bỏ hoặc đổi chúng,
+ * còn Postgres thì từ chối NUL, nên URL lưu lại sẽ khác URL App gửi hoặc gây lỗi 500.
+ */
+const FORBIDDEN_CHARACTERS = /[\p{Cc}\p{Cs}]/u;
+
 /** Tùy chọn kiểm URL: `allowInsecureHttp` lấy từ cấu hình `ALLOW_INSECURE_HTTP` (chỉ dev/test). */
 export interface EndpointUrlOptions {
   allowInsecureHttp: boolean;
@@ -17,7 +24,7 @@ export interface EndpointUrlOptions {
  * - scheme `https`; thêm `http` khi `allowInsecureHttp`;
  * - không có thông tin đăng nhập (`user:pass@`);
  * - cổng 443 hoặc ≥ 1024; thêm 80 khi `allowInsecureHttp`;
- * - tối đa 2048 ký tự.
+ * - tối đa 2048 ký tự, không có ký tự điều khiển hay Unicode hỏng.
  *
  * Trả `null` nếu hợp lệ, ngược lại trả mô tả lỗi bằng tiếng Anh để đưa vào `details` của
  * phản hồi 422. Mô tả không chứa lại URL vì URL có thể mang mật khẩu (SEC-13).
@@ -29,6 +36,9 @@ export function validateEndpointUrl(
 ): string | null {
   if (url.length > MAX_ENDPOINT_URL_LENGTH) {
     return `must be at most ${MAX_ENDPOINT_URL_LENGTH} characters`;
+  }
+  if (FORBIDDEN_CHARACTERS.test(url)) {
+    return 'must not contain control characters or invalid Unicode';
   }
   // `URL` có sẵn trong Node: chuỗi không phải URL tuyệt đối thì `parse` trả null.
   const parsed = URL.parse(url);

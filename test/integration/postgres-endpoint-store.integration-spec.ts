@@ -16,6 +16,7 @@ import {
   buildEndpoint,
   describeEndpointStoreContract,
 } from '../contract/endpoint-store.contract.js';
+import { memoryLogger } from '../support/api-test-app.js';
 import { createTestDatabase } from './postgres-test-db.js';
 
 /** Số request tạo song song trong ca EC9, giống thực nghiệm khi lập kế hoạch. */
@@ -92,6 +93,26 @@ describe('PostgresEndpointContracts in a transaction', () => {
     ).rejects.toThrow('cancel');
 
     expect(await store.findById(appId, endpoint.id)).toEqual(endpoint);
+  });
+});
+
+describe('PostgresEndpointStore errors in the log', () => {
+  // `pg` gắn nguyên dòng bị từ chối vào `detail`; ca này giữ cho dòng đó không vào log (SEC-13).
+  it('a rejected row is logged without its secret', async () => {
+    const memory = memoryLogger();
+    const endpoint = { ...buildEndpoint(await createApp()), rateLimitRps: 0 };
+
+    const error = await new PostgresEndpointStore(pool)
+      .insertWithinLimit(endpoint, LIMIT)
+      .then(() => null)
+      .catch((reason: unknown) => reason);
+    expect(error).toMatchObject({
+      detail: expect.stringContaining(endpoint.secret) as string,
+    });
+
+    memory.logger.error({ err: error }, 'request failed');
+    expect(memory.lines()[0]).toMatchObject({ err: { code: '23514' } });
+    expect(memory.raw()).not.toContain(endpoint.secret);
   });
 });
 

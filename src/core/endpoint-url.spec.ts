@@ -31,6 +31,22 @@ describe('validateEndpointUrl', () => {
     expect(validateEndpointUrl(url, strict)).toMatch(message);
   });
 
+  // NUL làm Postgres báo lỗi (500), surrogate lẻ bị âm thầm đổi ký tự, tab và xuống dòng bị bộ parse
+  // URL bỏ đi: cả ba đều khiến URL lưu lại hoặc được gọi khác với chuỗi App gửi.
+  it.each([
+    ['NUL', 'https://a.com/a\u0000b'],
+    ['newline', 'https://a.com/a\nb'],
+    ['tab', 'https://a.com/a\tb'],
+    ['DEL', 'https://a.com/a\u007fb'],
+    ['unpaired surrogate', 'https://a.com/a\ud800b'],
+  ])('rejects a URL with %s', (_, url) => {
+    expect(validateEndpointUrl(url, strict)).toMatch(/control characters/);
+  });
+
+  it('accepts non-ASCII text and emoji', () => {
+    expect(validateEndpointUrl('https://a.com/đơn-hàng/🚚', strict)).toBeNull();
+  });
+
   it('accepts exactly 2048 characters', () => {
     const url = `https://a.com/${'a'.repeat(2048 - 'https://a.com/'.length)}`;
     expect(validateEndpointUrl(url, strict)).toBeNull();

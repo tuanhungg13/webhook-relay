@@ -7,9 +7,8 @@ import {
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type pg from 'pg';
-import { pino } from 'pino';
 import { FakeHostResolver } from '../fakes/fake-host-resolver.js';
-import type { Logger } from '../../src/platform/logger.js';
+import { createLogger, type Logger } from '../../src/platform/logger.js';
 import {
   ApiModule,
   type EndpointsConfig,
@@ -52,15 +51,15 @@ class TestRoutesController {
   }
 }
 
-/** Đọc log vào bộ nhớ để test kiểm tra nội dung log. */
+/** Logger giống khi chạy thật nhưng ghi vào bộ nhớ, để test kiểm tra nội dung log. */
 export function memoryLogger(): {
   logger: Logger;
   lines: () => Record<string, unknown>[];
   raw: () => string;
 } {
   let text = '';
-  const logger = pino(
-    { level: 'debug' },
+  const logger = createLogger(
+    { mode: 'test', level: 'debug' },
     {
       write: (chunk: string) => {
         text += chunk;
@@ -92,11 +91,12 @@ export const TEST_INGESTION_CONFIG: IngestionConfig = {
 
 /**
  * Dựng app `api` giống `main` (cùng `configureApiApp`) cùng vài route chỉ dùng cho test.
- * `pool` do bên gọi tạo và đóng.
+ * `pool` do bên gọi tạo và đóng; `requestTimeoutMs` chỉ để test rút ngắn thời hạn nhận request.
  */
 export async function createApiTestApp(
   pool: pg.Pool,
   logger: Logger,
+  options: { requestTimeoutMs?: number } = {},
 ): Promise<INestApplication> {
   const moduleRef = await Test.createTestingModule({
     imports: [
@@ -115,7 +115,11 @@ export async function createApiTestApp(
     ...API_APP_OPTIONS,
     logger: false,
   });
-  configureApiApp(app, { logger, maxBodyBytes: TEST_MAX_BODY_BYTES });
+  configureApiApp(app, {
+    logger,
+    maxBodyBytes: TEST_MAX_BODY_BYTES,
+    ...options,
+  });
   await app.init();
   return app;
 }

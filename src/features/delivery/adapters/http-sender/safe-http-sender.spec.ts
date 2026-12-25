@@ -372,4 +372,26 @@ describe('SafeHttpSender over TLS (SEC-09)', () => {
       expect(server.received).toHaveLength(0);
     },
   );
+
+  it.skipIf(cert === undefined)(
+    'still rejects it when NODE_TLS_REJECT_UNAUTHORIZED=0 (SEC-09)',
+    async () => {
+      vi.stubEnv('NODE_TLS_REJECT_UNAUTHORIZED', '0');
+      try {
+        const server = await listen(
+          (res) => res.end(),
+          https.createServer(cert!) as unknown as http.Server,
+        );
+        closers.push(server.close);
+        const { sender } = makeSender();
+
+        expect(
+          await sender.send(request(`https://hooks.example:${server.port}/`)),
+        ).toEqual({ status: 'tls' });
+        expect(server.received).toHaveLength(0);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 });

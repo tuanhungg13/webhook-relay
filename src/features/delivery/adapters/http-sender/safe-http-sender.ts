@@ -55,9 +55,14 @@ export class SafeHttpSender implements WebhookSender {
     keepAlive: true,
     maxFreeSockets: MAX_FREE_SOCKETS,
   });
+  /**
+   * `rejectUnauthorized` phải ghi rõ dù mặc định đã là true: không ghi thì biến môi trường
+   * `NODE_TLS_REJECT_UNAUTHORIZED=0` tắt được việc xác minh chứng chỉ (SEC-09).
+   */
   private readonly httpsAgent = new https.Agent({
     keepAlive: true,
     maxFreeSockets: MAX_FREE_SOCKETS,
+    rejectUnauthorized: true,
   });
 
   constructor(private readonly options: SafeHttpSenderOptions) {}

@@ -78,7 +78,7 @@ describe('api process (e2e, Postgres is down)', () => {
     expect(response.body.error.code).toBe('unavailable');
     const entry = log
       .lines()
-      .find((line) => line.level === 50 && line.request_id !== undefined);
+      .find((line) => line.level === 'error' && line.request_id !== undefined);
     expect(entry?.request_id).toBe(response.headers['x-request-id']);
   });
 
@@ -149,6 +149,33 @@ describe('api process (e2e, Postgres is down)', () => {
       );
       expect(text).toContain('413');
     });
+  });
+
+  it('E12: a client that stops sending its body is dropped with 408 (spec 09)', async () => {
+    const slow = await createApiTestApp(pool, log.logger, {
+      requestTimeoutMs: 300,
+    });
+    try {
+      await slow.listen(0, '127.0.0.1');
+      const { port } = slow.getHttpServer().address() as AddressInfo;
+      const text = await new Promise<string>((resolve) => {
+        const socket = net.connect(port, '127.0.0.1');
+        let received = '';
+        socket.on('data', (chunk) => (received += chunk.toString('latin1')));
+        socket.on('error', () => undefined);
+        socket.on('close', () => resolve(received));
+        socket.on('connect', () =>
+          socket.write(
+            'POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{',
+          ),
+        );
+        // Server không ngắt thì tự đóng, để test báo sai thay vì treo.
+        setTimeout(() => socket.destroy(), 3_000).unref();
+      });
+      expect(text).toMatch(/^HTTP\/1\.1 408 /);
+    } finally {
+      await slow.close();
+    }
   });
 
   it('E9: malformed JSON → 400 invalid_json; empty body → undefined', async () => {

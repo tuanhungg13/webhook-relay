@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { createLogger } from './logger.js';
 
 const LOGGER_URL = new URL('./logger.ts', import.meta.url).href;
 const LINES = 2_000;
@@ -17,6 +18,48 @@ describe('createLogger', () => {
     const stdout = await runUntilKilled(script);
 
     expect(stdout.trim().split('\n')).toHaveLength(LINES);
+  });
+
+  /** Log một lỗi dưới khóa `err`, trả về dòng log thô và trường `err` đã đọc lại. */
+  function logError(err: unknown) {
+    let raw = '';
+    const write = (line: string) => (raw += line);
+    createLogger({ mode: 'test', level: 'info' }, { write }).error(
+      { err },
+      'x',
+    );
+    return { raw, err: (JSON.parse(raw) as { err: object }).err };
+  }
+
+  // Lỗi của `pg` mang `detail` (nguyên dòng dữ liệu, có thể có secret) và `client` (cả kết nối).
+  it('keeps only type, code, message and stack of an error, causes included (SEC-13)', () => {
+    const cause = Object.assign(new Error('violates check constraint'), {
+      detail: 'Failing row contains (whsec_in_cause)',
+    });
+    const { raw, err } = logError(
+      Object.assign(new TypeError('insert failed', { cause }), {
+        code: '23514',
+        detail: 'Failing row contains (whsec_in_detail)',
+        client: { password: 'hunter2' },
+      }),
+    );
+    expect(Object.keys(err).sort()).toEqual([
+      'code',
+      'message',
+      'stack',
+      'type',
+    ]);
+    expect(err).toMatchObject({
+      type: 'TypeError',
+      code: '23514',
+      message: 'insert failed: violates check constraint',
+    });
+    expect(raw).not.toMatch(/whsec_|hunter2/);
+  });
+
+  it('logs a rejection reason that is not an Error as text only', () => {
+    expect(logError('boom').err).toEqual({ message: 'boom' });
+    expect(logError({ secret: 'whsec_x' }).raw).not.toContain('whsec_x');
   });
 });
 

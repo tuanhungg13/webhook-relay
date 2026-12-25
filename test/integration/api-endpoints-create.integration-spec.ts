@@ -58,6 +58,8 @@ describe('endpoint API on real Postgres: create, validation, isolation', () => {
 
   it.each([
     ['http URL', { url: 'http://shop.example/hook' }, 'url'],
+    ['NUL in the URL', { url: 'https://shop.example/a\u0000b' }, 'url'],
+    ['broken Unicode', { url: 'https://shop.example/a\ud800b' }, 'url'],
     ['port 25', { url: 'https://shop.example:25/hook' }, 'url'],
     ['loopback IP (SSRF)', { url: 'https://127.0.0.1/h' }, 'url'],
     ['metadata IP (SSRF)', { url: 'https://169.254.169.254/h' }, 'url'],
