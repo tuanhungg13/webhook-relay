@@ -1,8 +1,11 @@
 import type pg from 'pg';
+import { withTransaction } from '../../../../adapters/postgres/transaction.js';
 import { type Id, idFromUuid, idToUuid } from '../../../../core/id.js';
 import type {
   Endpoint,
   EndpointDisabledReason,
+} from '../../domain/endpoint.js';
+import type {
   EndpointListQuery,
   EndpointPatch,
   EndpointStore,
@@ -56,16 +59,12 @@ export class PostgresEndpointStore implements EndpointStore {
    * request cùng customer xếp hàng qua đoạn đếm-rồi-chèn. Đã đo: không khóa 40 request song song
    * tạo 25 dòng với giới hạn 20; có khóa đúng 20.
    */
-  async insertWithinLimit(
+  insertWithinLimit(
     endpoint: Endpoint,
     max: number,
   ): Promise<'inserted' | 'limit_exceeded'> {
-    const appUuid = idToUuid(endpoint.appId);
-    const client = await this.pool.connect();
-    // Lỗi khiến kết nối không dùng lại được; truyền cho `release` để pool hủy kết nối đó.
-    let brokenConnection: Error | undefined;
-    try {
-      await client.query('BEGIN');
+    return withTransaction(this.pool, async (client) => {
+      const appUuid = idToUuid(endpoint.appId);
       // 1. `_xact_` = khóa tự nhả khi transaction kết thúc (COMMIT hoặc ROLLBACK), không cần mở.
       //    `hashtextextended` băm chuỗi ra số 64 bit làm tên khóa. Hai customer khác nhau mà
       //    trùng số băm chỉ phải chờ nhau, kết quả vẫn đúng.
@@ -79,28 +78,12 @@ export class PostgresEndpointStore implements EndpointStore {
          WHERE app_id = $1 AND customer_id = $2 AND deleted_at IS NULL`,
         [appUuid, endpoint.customerId],
       );
-      if ((rows[0]?.count ?? 0) >= max) {
-        await client.query('ROLLBACK');
-        return 'limit_exceeded';
-      }
-      // 3. Chèn rồi COMMIT; COMMIT nhả khóa cho request tiếp theo.
+      // Đã đủ: transaction chưa ghi gì, COMMIT rỗng tương đương ROLLBACK.
+      if ((rows[0]?.count ?? 0) >= max) return 'limit_exceeded';
+      // 3. Chèn; COMMIT của `withTransaction` nhả khóa cho request tiếp theo.
       await insertRow(client, endpoint);
-      await client.query('COMMIT');
       return 'inserted';
-    } catch (error) {
-      // Lỗi giữa chừng: hủy transaction rồi ném tiếp lỗi gốc (thứ có ích để tìm nguyên nhân).
-      // ROLLBACK cũng lỗi (vd mất kết nối) thì kết nối đang hỏng: đánh dấu để pool hủy nó thay
-      // vì đưa một kết nối kẹt giữa transaction cho request khác.
-      await client.query('ROLLBACK').catch((rollbackError: unknown) => {
-        brokenConnection =
-          rollbackError instanceof Error
-            ? rollbackError
-            : new Error('ROLLBACK failed');
-      });
-      throw error;
-    } finally {
-      client.release(brokenConnection);
-    }
+    });
   }
 
   /** Đọc một endpoint chưa xóa của app. */

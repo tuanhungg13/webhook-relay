@@ -11,7 +11,7 @@ import {
 } from '../../src/adapters/postgres/transaction.js';
 import { type Id, idFromUuid, idToUuid, newId } from '../../src/core/id.js';
 import { CreateApp } from '../../src/features/access/use-cases/create-app.use-case.js';
-import type { DeliverySummary } from '../../src/features/delivery/ports/delivery-query-store.port.js';
+import type { DeliverySummary } from '../../src/features/delivery/domain/delivery.js';
 import { systemClock } from '../../src/platform/clock.js';
 import { createLogger } from '../../src/platform/logger.js';
 import {

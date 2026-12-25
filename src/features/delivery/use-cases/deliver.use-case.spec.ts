@@ -236,7 +236,7 @@ describe('Deliver', () => {
 
   it('fails as exhausted on the last attempt', async () => {
     await seed();
-    claim = { ...claim, attemptCount: DELAYS.length };
+    claim = { ...claim, previousAttempts: DELAYS.length };
 
     const result = await makeDeliver(
       new FakeSender([{ status: 'timeout' }]),

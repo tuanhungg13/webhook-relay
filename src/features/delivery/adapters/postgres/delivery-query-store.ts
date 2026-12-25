@@ -1,19 +1,19 @@
 import type pg from 'pg';
 import {
   type AttemptErrorLabel,
+  type AttemptRecord,
   DELIVERY_STATUSES,
   type DeliveryFailedReason,
   type DeliveryStatus,
-} from '../../domain/delivery-state.js';
+  type DeliverySummary,
+} from '../../domain/delivery.js';
 import { type Id, idFromUuid, idToUuid } from '../../../../core/id.js';
 import type {
-  AttemptRecord,
   DeliveryListQuery,
   DeliveryQueryStore,
-  DeliverySummary,
 } from '../../ports/delivery-query-store.port.js';
 import type {
-  EventDeliveries,
+  EventDeliveryReader,
   EventDelivery,
 } from '../../../ingestion/contract/ingestion.contract.js';
 
@@ -51,13 +51,13 @@ interface AttemptRow {
 
 /**
  * Hiện thực port `DeliveryQueryStore` bằng Postgres (bảng `deliveries`, `attempts`), và contract
- * `EventDeliveries` mà module ingestion cần khi hiện chi tiết sự kiện.
+ * `EventDeliveryReader` mà module ingestion cần khi hiện chi tiết sự kiện.
  *
  * Bảng `deliveries` không có cột `app_id`, nên các câu ở đây KHÔNG kiểm app; use case kiểm qua
  * contract của endpoints và ingestion (API-04, ARCH-18).
  */
 export class PostgresDeliveryQueryStore
-  implements DeliveryQueryStore, EventDeliveries
+  implements DeliveryQueryStore, EventDeliveryReader
 {
   constructor(private readonly pool: pg.Pool) {}
 

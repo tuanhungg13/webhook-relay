@@ -1,5 +1,6 @@
 import type { Id } from '../../../core/id.js';
-import type { Endpoint, EndpointStore } from '../ports/endpoint-store.port.js';
+import type { Endpoint } from '../domain/endpoint.js';
+import type { EndpointStore } from '../ports/endpoint-store.port.js';
 
 /** Một trang endpoint; `nextAfterId` là ID cuối trang để lấy trang sau, null khi đã hết. */
 export interface EndpointPage {

@@ -1,5 +1,5 @@
 import type { EventDeliveryStatus } from '../contract/ingestion.contract.js';
-import type { EventSummary } from '../ports/event-store.port.js';
+import type { EventSummary } from '../domain/event.js';
 import type { EventDetail } from '../use-cases/get-event.use-case.js';
 
 /** Phản hồi nhận sự kiện (`202` mới, `200` trùng): chỉ ID và thời gian tạo của sự kiện. */
@@ -17,7 +17,7 @@ export interface EventSummaryView {
 }
 
 /** Delivery tóm tắt trong chi tiết sự kiện. */
-export interface DeliverySummaryView {
+export interface EventDeliveryView {
   id: string;
   endpoint_id: string;
   status: EventDeliveryStatus;
@@ -27,7 +27,7 @@ export interface DeliverySummaryView {
 /** Chi tiết sự kiện: đủ trường kèm payload và delivery tóm tắt. */
 export interface EventDetailView extends EventSummaryView {
   payload: unknown;
-  deliveries: DeliverySummaryView[];
+  deliveries: EventDeliveryView[];
 }
 
 /** Đổi kết quả nhận sự kiện sang JSON công khai; thời gian dạng RFC 3339 UTC. */

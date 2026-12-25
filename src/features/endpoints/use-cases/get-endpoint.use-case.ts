@@ -1,5 +1,6 @@
 import type { Id } from '../../../core/id.js';
-import type { Endpoint, EndpointStore } from '../ports/endpoint-store.port.js';
+import type { Endpoint } from '../domain/endpoint.js';
+import type { EndpointStore } from '../ports/endpoint-store.port.js';
 
 /** Kết quả xem endpoint: tìm thấy hoặc không (không tồn tại, của app khác, đã xóa: như nhau). */
 export type GetEndpointResult =

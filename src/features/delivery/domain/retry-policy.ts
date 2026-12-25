@@ -23,6 +23,7 @@ export type DeliveryDecision =
  */
 export function decideAfterAttempt(input: {
   succeeded: boolean;
+  /** Số attempt ĐÃ tính cả lần vừa gửi, nên nhỏ nhất là 1. */
   attemptCount: number;
   now: Date;
   retryDelaysMs: readonly number[];

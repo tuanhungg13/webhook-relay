@@ -4,11 +4,11 @@ import type {
   EndpointOwnership,
   EndpointSubscriptions,
   EndpointTarget,
-  EndpointTargets,
+  EndpointTargetReader,
   SubscriptionQuery,
 } from '../../src/features/endpoints/contract/endpoints.contract.js';
+import type { Endpoint } from '../../src/features/endpoints/domain/endpoint.js';
 import type {
-  Endpoint,
   EndpointListQuery,
   EndpointPatch,
   EndpointStore,
@@ -31,7 +31,7 @@ export class InMemoryEndpointStore
   implements
     EndpointStore,
     EndpointSubscriptions,
-    EndpointTargets,
+    EndpointTargetReader,
     EndpointHealth,
     EndpointOwnership
 {

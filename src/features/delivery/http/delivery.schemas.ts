@@ -2,10 +2,10 @@ import { z } from 'zod';
 import {
   DELIVERY_FAILED_REASONS,
   DELIVERY_STATUSES,
-} from '../domain/delivery-state.js';
+  type DeliveryScope,
+} from '../domain/delivery.js';
 import { type IdKind, parseId } from '../../../core/id.js';
 import { paginationQuery } from '../../../platform/http/pagination.js';
-import type { DeliveryScope } from '../ports/delivery-query-store.port.js';
 
 /** ID loại `kind` trong query string; sai định dạng hay sai tiền tố → `422` kèm tên trường. */
 function idParam<K extends IdKind>(kind: K) {

@@ -1,6 +1,5 @@
-import { DELIVERY_STATUSES } from '../domain/delivery-state.js';
+import { DELIVERY_STATUSES, type DeliveryDetail } from '../domain/delivery.js';
 import { newId } from '../../../core/id.js';
-import type { DeliveryDetail } from '../ports/delivery-query-store.port.js';
 import { toDeliveryDetailView } from './delivery.view.js';
 
 /** Giờ gốc của các ca test. */

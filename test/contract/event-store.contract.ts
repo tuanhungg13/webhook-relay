@@ -1,9 +1,10 @@
 import { type Id, newId } from '../../src/core/id.js';
 import type {
-  EventContents,
+  EventContentReader,
   EventOwnership,
 } from '../../src/features/ingestion/contract/ingestion.contract.js';
 import type {
+  EventListQuery,
   EventStore,
   IdempotencyClaim,
   NewEvent,
@@ -15,7 +16,7 @@ import type {
  */
 export interface EventStoreHarness {
   store: EventStore;
-  contracts: EventContents & EventOwnership;
+  contracts: EventContentReader & EventOwnership;
   createApp: () => Promise<Id<'app'>>;
   cleanup?: () => Promise<void>;
 }
@@ -74,6 +75,12 @@ export function describeEventStoreContract(
     let store: EventStore;
     let appId: Id<'app'>;
     let otherAppId: Id<'app'>;
+    /** Lấy danh sách và đòi kết quả `ok`, trả thẳng các sự kiện để so sánh. */
+    const listEvents = async (owner: Id<'app'>, query: EventListQuery) => {
+      const result = await store.list(owner, query);
+      if (result.status !== 'ok') throw new Error(result.status);
+      return result.events;
+    };
 
     beforeEach(async () => {
       harness = await setup();
@@ -138,7 +145,7 @@ export function describeEventStoreContract(
 
       expect(await store.findById(appId, retry.id)).toBeNull();
       expect(
-        await store.list(appId, { customerId: 'cus_1', limit: 10 }),
+        await listEvents(appId, { customerId: 'cus_1', limit: 10 }),
       ).toHaveLength(1);
     });
 
@@ -254,7 +261,7 @@ export function describeEventStoreContract(
       expect(await store.findById(otherAppId, e1.id)).toBeNull();
       expect(await store.findById(appId, newId('event', BASE_TIME))).toBeNull();
 
-      const all = await store.list(appId, { customerId: 'cus_1', limit: 10 });
+      const all = await listEvents(appId, { customerId: 'cus_1', limit: 10 });
       expect(all).toEqual([
         expect.objectContaining({ id: e3.id }),
         expect.objectContaining({ id: e2.id }),
@@ -262,7 +269,7 @@ export function describeEventStoreContract(
       ]);
       expect(all[0]).not.toHaveProperty('payload');
       expect(
-        await store.list(appId, {
+        await listEvents(appId, {
           customerId: 'cus_1',
           type: 'order.created',
           limit: 10,
@@ -272,14 +279,14 @@ export function describeEventStoreContract(
         expect.objectContaining({ id: e1.id }),
       ]);
       expect(
-        await store.list(appId, {
+        await listEvents(appId, {
           customerId: 'cus_1',
           afterId: e3.id,
           limit: 1,
         }),
       ).toEqual([expect.objectContaining({ id: e2.id })]);
       expect(
-        await store.list(otherAppId, { customerId: 'cus_1', limit: 10 }),
+        await listEvents(otherAppId, { customerId: 'cus_1', limit: 10 }),
       ).toEqual([]);
 
       // Cursor phải thuộc đúng (app, customer): của app khác, customer khác hay không tồn tại
@@ -289,9 +296,9 @@ export function describeEventStoreContract(
         [{ customerId: 'cus_1', afterId: e4.id }, appId],
         [{ customerId: 'cus_1', afterId: newId('event', BASE_TIME) }, appId],
       ] as const) {
-        expect(await store.list(cursorOwner, { ...query, limit: 10 })).toBe(
-          'invalid_cursor',
-        );
+        expect(await store.list(cursorOwner, { ...query, limit: 10 })).toEqual({
+          status: 'invalid_cursor',
+        });
       }
     });
 

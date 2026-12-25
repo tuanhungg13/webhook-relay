@@ -1,12 +1,9 @@
 import type { Id } from '../../../core/id.js';
-import type { DeliverySummary } from '../ports/delivery-query-store.port.js';
+import type { DeliverySummary } from '../domain/delivery.js';
 import type {
   OwnedDeliveries,
   OwnedDeliveryQuery,
 } from './owned-deliveries.js';
-
-/** Đầu vào danh sách: app đang hỏi, phạm vi, lọc thêm, delivery cuối trang trước, cỡ trang. */
-export type ListDeliveriesInput = OwnedDeliveryQuery & { appId: Id<'app'> };
 
 /**
  * Kết quả danh sách: một trang (`nextAfterId` là ID cuối trang để lấy trang sau, null khi hết)
@@ -28,15 +25,12 @@ export class ListDeliveries {
    * Lấy tối đa `limit` delivery cũ hơn `afterId` (nếu có), chỉ trong dữ liệu của app `appId`. Xin
    * thêm một phần tử (`limit + 1`) để biết còn trang sau hay không mà không cần đếm.
    */
-  async execute(input: ListDeliveriesInput): Promise<ListDeliveriesResult> {
-    const { appId, ...query } = input;
-    const found = await this.deliveries.list(appId, {
-      ...query,
-      limit: query.limit + 1,
-    });
-    if (found === 'invalid_cursor') return { status: 'invalid_cursor' };
-    const deliveries = found.slice(0, query.limit);
-    const hasMore = found.length > query.limit;
+  async execute(input: OwnedDeliveryQuery): Promise<ListDeliveriesResult> {
+    const { limit } = input;
+    const found = await this.deliveries.list({ ...input, limit: limit + 1 });
+    if (found.status === 'invalid_cursor') return found;
+    const deliveries = found.deliveries.slice(0, limit);
+    const hasMore = found.deliveries.length > limit;
     return {
       status: 'ok',
       deliveries,

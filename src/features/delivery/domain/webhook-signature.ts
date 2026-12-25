@@ -19,7 +19,10 @@ export interface WebhookSignatureHeaders {
   'webhook-signature': string;
 }
 
-/** Phần của endpoint mà việc chọn secret cần; khai báo theo cấu trúc để core không import feature. */
+/**
+ * Phần của endpoint mà việc chọn secret cần. `domain/` không được import contract của module khác nên
+ * khai lại ở đây; `ActiveEndpointTarget` của module endpoints khớp kiểu này theo cấu trúc.
+ */
 export interface EndpointSecrets {
   secret: string;
   previousSecret: string | null;

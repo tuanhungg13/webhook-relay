@@ -79,7 +79,7 @@ export class InMemoryDeliveryStore implements DeliveryStore {
           eventId: d.eventId,
           endpointId: d.endpointId,
           leaseToken: d.leaseToken!,
-          attemptCount: d.attemptCount,
+          previousAttempts: d.attemptCount,
         };
       }),
     );

@@ -1,8 +1,6 @@
 import { type Id, newId } from '../../src/core/id.js';
-import type {
-  Endpoint,
-  EndpointStore,
-} from '../../src/features/endpoints/ports/endpoint-store.port.js';
+import type { Endpoint } from '../../src/features/endpoints/domain/endpoint.js';
+import type { EndpointStore } from '../../src/features/endpoints/ports/endpoint-store.port.js';
 
 /**
  * Bản `EndpointStore` cần kiểm, kèm hàm tạo app (bản Postgres cần app có thật vì khóa ngoại)

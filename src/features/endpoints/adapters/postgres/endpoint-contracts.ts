@@ -5,7 +5,7 @@ import type {
   EndpointOwnership,
   EndpointSubscriptions,
   EndpointTarget,
-  EndpointTargets,
+  EndpointTargetReader,
   SubscriptionQuery,
 } from '../../contract/endpoints.contract.js';
 import type { Transaction } from '../../../../platform/transaction.js';
@@ -30,7 +30,7 @@ interface TargetRow {
 export class PostgresEndpointContracts
   implements
     EndpointSubscriptions,
-    EndpointTargets,
+    EndpointTargetReader,
     EndpointHealth,
     EndpointOwnership
 {

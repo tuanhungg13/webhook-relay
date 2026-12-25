@@ -1,66 +1,10 @@
 import type { Id } from '../../../core/id.js';
+import type {
+  AttemptErrorLabel,
+  DeliveryFailedReason,
+} from '../domain/delivery.js';
 import type { DeliveryDecision } from '../domain/retry-policy.js';
 import type { TransactionStep } from '../../../platform/transaction.js';
-import type { SendOutcome } from './webhook-sender.port.js';
-
-/**
- * Một delivery mà worker vừa giành quyền (spec 07 bước 1). `leaseToken` là mã giữ quyền: mọi
- * thao tác ghi sau đó phải khớp mã này (WRK-09). `attemptCount` là số attempt đã có trước lần
- * gửi này.
- */
-export interface ClaimedDelivery {
-  id: Id<'delivery'>;
-  eventId: Id<'event'>;
-  endpointId: Id<'endpoint'>;
-  leaseToken: string;
-  attemptCount: number;
-}
-
-/** Nhãn lỗi của một attempt không có mã HTTP (cột `attempts.error`). */
-export type AttemptError = Exclude<SendOutcome['status'], 'ok' | 'http_status'>;
-
-/**
- * Một attempt cần ghi. Có đúng một trong hai: `httpStatus` (đích đã trả lời) hoặc `error`
- * (không có phản hồi HTTP), khớp CHECK `attempts_http_status_xor_error` của schema.
- */
-export interface NewAttempt {
-  id: Id<'attempt'>;
-  startedAt: Date;
-  durationMs: number;
-  httpStatus: number | null;
-  responseSnippet: string | null;
-  error: AttemptError | null;
-}
-
-/**
- * Kết quả của một lần ghi có điều kiện mã giữ quyền: `done`, hoặc `lease_lost` khi delivery
- * không còn `in_flight` với đúng mã của mình (worker khác đã giành lại, WRK-09).
- */
-export type GuardedWriteResult = 'done' | 'lease_lost';
-
-/** Lý do kết thúc delivery khi endpoint không còn nhận được (spec 07 bước 2). */
-export type EndpointGoneReason = 'endpoint_deleted' | 'endpoint_disabled';
-
-/** Đầu vào của `claimDue`: "bây giờ", hạn lease mới, số delivery tối đa. */
-export interface ClaimDueInput {
-  now: Date;
-  leaseUntil: Date;
-  limit: number;
-}
-
-/** Đầu vào của `failForEndpoint`. */
-export interface FailForEndpointInput {
-  reason: EndpointGoneReason;
-  now: Date;
-}
-
-/** Đầu vào của `recordAttempt`: attempt cần ghi, quyết định, nhãn `last_error`, "bây giờ". */
-export interface RecordAttemptInput {
-  attempt: NewAttempt;
-  decision: DeliveryDecision;
-  lastError: string | null;
-  now: Date;
-}
 
 /** Port lưu trữ delivery của worker (hiện thực: `PostgresDeliveryStore`). */
 export interface DeliveryStore {
@@ -86,3 +30,65 @@ export interface DeliveryStore {
     onRecorded: TransactionStep,
   ): Promise<GuardedWriteResult>;
 }
+
+/** Đầu vào của `claimDue`. */
+export interface ClaimDueInput {
+  now: Date;
+  /** Hạn giữ quyền: quá mốc này mà chưa ghi kết quả thì worker khác được giành lại. */
+  leaseUntil: Date;
+  limit: number;
+}
+
+/** Một delivery mà worker vừa giành quyền gửi (spec 07 bước 1). */
+export interface ClaimedDelivery {
+  id: Id<'delivery'>;
+  eventId: Id<'event'>;
+  endpointId: Id<'endpoint'>;
+  /** Mã giữ quyền: thao tác ghi sau đó mà sai mã này thì bị từ chối (WRK-09). */
+  leaseToken: string;
+  /** Số attempt TRƯỚC lần gửi này, trong chu kỳ hiện tại; lần đầu và lần đầu sau replay là 0. */
+  previousAttempts: number;
+}
+
+/** Đầu vào của `failForEndpoint`. */
+export interface FailForEndpointInput {
+  reason: EndpointGoneReason;
+  now: Date;
+}
+
+/** Lý do kết thúc delivery khi endpoint không còn nhận được (spec 07 bước 2). */
+export type EndpointGoneReason = Extract<
+  DeliveryFailedReason,
+  'endpoint_deleted' | 'endpoint_disabled'
+>;
+
+/** Đầu vào của `recordAttempt`. */
+export interface RecordAttemptInput {
+  attempt: NewAttempt;
+  /** Trạng thái tiếp theo của delivery sau lần gửi này. */
+  decision: DeliveryDecision;
+  /** Nhãn lỗi ghi vào `last_error`, vd `http 500`; null thì xóa lỗi cũ (gửi thành công). */
+  lastError: string | null;
+  now: Date;
+}
+
+/**
+ * Một attempt cần ghi. Có đúng một trong hai: `httpStatus` (đích đã trả lời) hoặc `error`
+ * (không có phản hồi HTTP), khớp CHECK `attempts_http_status_xor_error` của schema. Số thứ tự do
+ * store tự đánh.
+ */
+export interface NewAttempt {
+  id: Id<'attempt'>;
+  startedAt: Date;
+  durationMs: number;
+  httpStatus: number | null;
+  /** Phần đầu phản hồi của người nhận, tối đa 1 KiB. */
+  responseSnippet: string | null;
+  error: AttemptErrorLabel | null;
+}
+
+/**
+ * Kết quả của một lần ghi có điều kiện mã giữ quyền: `done`, hoặc `lease_lost` khi delivery
+ * không còn `in_flight` với đúng mã của mình (worker khác đã giành lại, WRK-09).
+ */
+export type GuardedWriteResult = 'done' | 'lease_lost';

@@ -3,7 +3,7 @@ import {
   ATTEMPT_ERRORS,
   DELIVERY_FAILED_REASONS,
   DELIVERY_STATUSES,
-} from '../../domain/delivery-state.js';
+} from '../../domain/delivery.js';
 
 /** Ảnh chụp schema hiện tại (`pnpm db:schema` sinh lại sau mỗi migration). */
 const SCHEMA_SQL = readFileSync(
@@ -25,7 +25,7 @@ function schemaEnum(name: string): string[] {
 
 // U1: thêm giá trị enum ở database mà quên ở code (hoặc ngược lại) thì test đỏ. Danh sách
 // trạng thái còn quyết định các nhánh `UNION ALL` của danh sách delivery (lát 7, quyết định #1).
-describe('delivery-state matches the database enums', () => {
+describe('domain/delivery matches the database enums', () => {
   it.each([
     ['delivery_status', DELIVERY_STATUSES],
     ['delivery_failed_reason', DELIVERY_FAILED_REASONS],

@@ -1,5 +1,5 @@
 import type { Id } from '../../../core/id.js';
-import type { DeliveryDetail } from '../ports/delivery-query-store.port.js';
+import type { DeliveryDetail } from '../domain/delivery.js';
 import type { OwnedDeliveries } from './owned-deliveries.js';
 
 /** Kết quả xem delivery: tìm thấy hoặc không (không tồn tại, của app khác: như nhau, API-04). */

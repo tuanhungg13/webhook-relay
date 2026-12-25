@@ -13,7 +13,7 @@ const fakeClaim = (): ClaimedDelivery => ({
   eventId: newId('event', NOW.getTime()),
   endpointId: newId('endpoint', NOW.getTime()),
   leaseToken: 'token',
-  attemptCount: 0,
+  previousAttempts: 0,
 });
 
 /** Store giả: có `pending` việc; ghi lại `limit` mỗi lần gọi; `gate` để giữ lời gọi lại. */

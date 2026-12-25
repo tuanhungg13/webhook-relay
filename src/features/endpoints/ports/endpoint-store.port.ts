@@ -1,51 +1,5 @@
 import type { Id } from '../../../core/id.js';
-
-/** Lý do endpoint bị vô hiệu hóa: App tự tắt (`manual`) hoặc hệ thống tắt vì lỗi kéo dài. */
-export type EndpointDisabledReason = 'manual' | 'auto_failing';
-
-/**
- * Một endpoint còn tồn tại (chưa xóa mềm), đủ mọi trường kể cả secret.
- *
- * Kiểu này chỉ dùng bên trong hệ thống: đổi sang JSON trả cho App thì phải bỏ secret
- * (API-31, xem `endpoint.view.ts`).
- */
-export interface Endpoint {
-  id: Id<'endpoint'>;
-  appId: Id<'app'>;
-  customerId: string;
-  url: string;
-  eventTypes: string[];
-  secret: string;
-  /** Secret trước lần xoay gần nhất, còn hiệu lực tới `previousSecretExpiresAt` (API-35). */
-  previousSecret: string | null;
-  previousSecretExpiresAt: Date | null;
-  rateLimitRps: number;
-  maxConcurrency: number;
-  firstFailureAt: Date | null;
-  /** null = đang hoạt động. Luôn đi cùng `disabledReason` (ràng buộc ở database). */
-  disabledAt: Date | null;
-  disabledReason: EndpointDisabledReason | null;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-/** Các trường App được phép sửa (PATCH); trường không có mặt thì giữ nguyên. */
-export interface EndpointPatch {
-  url?: string;
-  eventTypes?: string[];
-  rateLimitRps?: number;
-  maxConcurrency?: number;
-}
-
-/**
- * Điều kiện lấy danh sách: `customerId` có thì chỉ lấy của customer đó; `afterId` có thì chỉ lấy
- * endpoint cũ hơn nó (trang sau); tối đa `limit` phần tử.
- */
-export interface EndpointListQuery {
-  customerId?: string;
-  afterId?: Id<'endpoint'>;
-  limit: number;
-}
+import type { Endpoint } from '../domain/endpoint.js';
 
 /**
  * Port đọc/ghi endpoint mà các use case endpoint cần. Bản thật: `PostgresEndpointStore`.
@@ -106,4 +60,22 @@ export interface EndpointStore {
     id: Id<'endpoint'>,
     rotation: { newSecret: string; graceUntil: Date; at: Date },
   ): Promise<Endpoint | null>;
+}
+
+/** Các trường App được phép sửa (PATCH); trường không có mặt thì giữ nguyên. */
+export interface EndpointPatch {
+  url?: string;
+  eventTypes?: string[];
+  rateLimitRps?: number;
+  maxConcurrency?: number;
+}
+
+/**
+ * Điều kiện lấy danh sách: `customerId` có thì chỉ lấy của customer đó; `afterId` có thì chỉ lấy
+ * endpoint cũ hơn nó (trang sau); tối đa `limit` phần tử.
+ */
+export interface EndpointListQuery {
+  customerId?: string;
+  afterId?: Id<'endpoint'>;
+  limit: number;
 }

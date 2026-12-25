@@ -1,7 +1,4 @@
-import type {
-  Endpoint,
-  EndpointDisabledReason,
-} from '../ports/endpoint-store.port.js';
+import type { Endpoint, EndpointDisabledReason } from '../domain/endpoint.js';
 
 /**
  * Dạng JSON công khai của endpoint trả cho App. KHÔNG có `secret` hay `previous_secret`

@@ -1,3 +1,9 @@
+/** Port gửi một request webhook ra ngoài (hiện thực: `SafeHttpSender`). */
+export interface WebhookSender {
+  /** Gửi một lần, không retry. Không ném lỗi: mọi thất bại là một `SendOutcome`. */
+  send(request: SendRequest): Promise<SendOutcome>;
+}
+
 /** Một request webhook cần gửi: POST `body` tới `url` kèm `headers` (đã ký). */
 export interface SendRequest {
   url: string;
@@ -13,6 +19,9 @@ export interface SendRequest {
  * - `ssrf_blocked`: một IP của host không được phép; chưa mở kết nối nào;
  * - `dns`: không phân giải được host; `tls`: lỗi chứng chỉ/TLS; `timeout`;
  *   `connection_refused`; `connection_error`: lỗi kết nối khác.
+ *
+ * Thêm nhãn lỗi mới thì phải thêm cả vào `ATTEMPT_ERRORS` và enum `attempt_error` của database;
+ * quên thì use case `Deliver` không biên dịch được.
  */
 export type SendOutcome =
   | { status: 'ok' | 'http_status'; httpStatus: number; snippet: string }
@@ -25,9 +34,3 @@ export type SendOutcome =
         | 'connection_refused'
         | 'connection_error';
     };
-
-/** Port gửi một request webhook ra ngoài (hiện thực: `SafeHttpSender`). */
-export interface WebhookSender {
-  /** Gửi một lần, không retry. Không ném lỗi: mọi thất bại là một `SendOutcome`. */
-  send(request: SendRequest): Promise<SendOutcome>;
-}

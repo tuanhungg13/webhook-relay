@@ -1,10 +1,10 @@
 import type pg from 'pg';
 import { type Id, idFromUuid, idToUuid } from '../../../../core/id.js';
+import type { EventRecord, EventSummary } from '../../domain/event.js';
 import type {
   EventListQuery,
-  EventRecord,
+  EventListResult,
   EventStore,
-  EventSummary,
   IdempotencyClaim,
   IngestOutcome,
   NewEvent,
@@ -85,7 +85,7 @@ export class PostgresEventStore implements EventStore {
   async list(
     appId: Id<'app'>,
     query: EventListQuery,
-  ): Promise<EventSummary[] | 'invalid_cursor'> {
+  ): Promise<EventListResult> {
     // 1. Cursor chỉ chứa ID; tra thời gian tạo của nó, nhưng chỉ trong đúng (app, customer):
     //    tra không lọc thì cursor mang ID của app khác vẫn ra trang, lộ việc sự kiện tồn tại.
     let cursorCreatedAt: Date | null = null;
@@ -95,7 +95,7 @@ export class PostgresEventStore implements EventStore {
          WHERE id = $1 AND app_id = $2 AND customer_id = $3`,
         [idToUuid(query.afterId), idToUuid(appId), query.customerId],
       );
-      if (!cursor.rows[0]) return 'invalid_cursor';
+      if (!cursor.rows[0]) return { status: 'invalid_cursor' };
       cursorCreatedAt = cursor.rows[0].created_at;
     }
     // 2. `$n IS NULL OR ...`: tham số null thì bỏ điều kiện đó (không lọc type / trang đầu).
@@ -115,7 +115,7 @@ export class PostgresEventStore implements EventStore {
         query.limit,
       ],
     );
-    return rows.map(toSummary);
+    return { status: 'ok', events: rows.map(toSummary) };
   }
 }
 

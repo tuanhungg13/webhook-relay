@@ -15,11 +15,11 @@ import type {
   ActiveEndpointTarget,
   EndpointHealth,
   EndpointTarget,
-  EndpointTargets,
+  EndpointTargetReader,
 } from '../../endpoints/contract/endpoints.contract.js';
 import type {
   EventContent,
-  EventContents,
+  EventContentReader,
 } from '../../ingestion/contract/ingestion.contract.js';
 import type {
   ClaimedDelivery,
@@ -54,6 +54,7 @@ const GONE_REASONS = {
 export type DeliverResult =
   | {
       status: 'sent';
+      /** ĐÃ tính cả lần vừa gửi; khác `ClaimedDelivery.previousAttempts`. */
       attemptCount: number;
       outcome: SendOutcome;
       decision: DeliveryDecision;
@@ -70,8 +71,8 @@ export type DeliverResult =
  */
 export interface DeliverDeps {
   store: DeliveryStore;
-  events: EventContents;
-  endpoints: EndpointTargets & EndpointHealth;
+  events: EventContentReader;
+  endpoints: EndpointTargetReader & EndpointHealth;
   sender: WebhookSender;
   clock: Clock;
 }
@@ -126,7 +127,7 @@ export class Deliver {
     );
     const durationMs = Math.round(performance.now() - startedMs);
     // 3. Quyết định trạng thái mới rồi ghi kết quả có điều kiện mã giữ quyền
-    const attemptCount = claim.attemptCount + 1;
+    const attemptCount = claim.previousAttempts + 1;
     const now = clock.now();
     const decision = decideAfterAttempt({
       succeeded: outcome.status === 'ok',
