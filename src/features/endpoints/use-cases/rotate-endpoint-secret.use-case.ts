@@ -1,7 +1,8 @@
 import type { Id } from '../../../core/id.js';
 import { generateWebhookSecret } from '../../../core/webhook-secret.js';
 import type { Clock } from '../../../platform/clock.js';
-import type { Endpoint, EndpointStore } from '../ports/endpoint-store.port.js';
+import type { Endpoint } from '../domain/endpoint.js';
+import type { EndpointStore } from '../ports/endpoint-store.port.js';
 
 /** Kết quả xoay secret: đã xoay (kèm endpoint có secret mới) hoặc không tìm thấy. */
 export type RotateEndpointSecretResult =

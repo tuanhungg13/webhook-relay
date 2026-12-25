@@ -172,11 +172,18 @@ module.exports = {
       to: { path: '\\.use-case\\.ts$' },
     },
     {
-      name: 'controllers-no-ports',
-      comment: 'ARCH-07: a controller calls use cases, never a store or a contract directly.',
+      name: 'http-no-ports',
+      comment: 'ARCH-07, ARCH-25: http calls use cases, never a store; the types it shows live in domain or next to the use case.',
+      severity: 'error',
+      from: { path: '^src/features/[^/]+/http/' },
+      to: { path: '^src/features/[^/]+/ports/' },
+    },
+    {
+      name: 'controllers-no-contracts',
+      comment: 'ARCH-07: a controller calls use cases, never a contract directly.',
       severity: 'error',
       from: { path: '^src/features/[^/]+/http/.+\\.controller\\.ts$' },
-      to: { path: '^src/features/[^/]+/(ports|contract)/' },
+      to: { path: '^src/features/[^/]+/contract/' },
     },
     {
       name: 'module-logic-no-adapters',

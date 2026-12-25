@@ -19,14 +19,50 @@ const ALLOWED_PLACES = [
 /** Tên file hay thư mục không nói lên vai trò, dễ thành chỗ chứa đủ thứ (ARCH-02). */
 const VAGUE_NAME = /\/(utils?|shared|common|helpers?|misc)(\/|\.ts$)/;
 
+/** Thư mục module delivery, nơi có hầu hết các file được phép bên dưới. */
+const DELIVERY = 'src/features/delivery';
+
 /**
- * Port trả dữ liệu mà KHÔNG kiểm dữ liệu thuộc app nào → những file được import nó (ARCH-18). Use
- * case khác phải đi qua `OwnedDeliveries`.
+ * Port và contract đọc/ghi theo ID mà KHÔNG kiểm ID thuộc app nào → những file được import nó
+ * (ARCH-18). Dùng thẳng với ID do App gửi lên là lộ hoặc sửa dữ liệu của app khác, nên thêm file vào
+ * đây phải là một quyết định: hoặc file đó không nhận ID từ App (worker), hoặc nó đã kiểm quyền trước.
  */
 const UNCHECKED_PORTS: Record<string, string[]> = {
+  // Đọc delivery cho App: chỉ qua cửa kiểm quyền `OwnedDeliveries`.
   DeliveryQueryStore: [
-    'src/features/delivery/adapters/postgres/delivery-query-store.ts',
-    'src/features/delivery/use-cases/owned-deliveries.ts',
+    `${DELIVERY}/adapters/postgres/delivery-query-store.ts`,
+    `${DELIVERY}/use-cases/owned-deliveries.ts`,
+  ],
+  // Chỉ worker: delivery lấy từ lượt giành quyền, không từ App.
+  DeliveryStore: [
+    'src/apps/worker/delivery-loop.ts',
+    `${DELIVERY}/adapters/postgres/delivery-store.ts`,
+    `${DELIVERY}/use-cases/deliver.use-case.ts`,
+  ],
+  // Endpoint do `findSubscribed` trả về, đã lọc đúng app và customer.
+  PendingDeliveryStore: [
+    `${DELIVERY}/adapters/postgres/pending-delivery-store.ts`,
+    `${DELIVERY}/use-cases/fan-out-event.use-case.ts`,
+  ],
+  // Trả secret của endpoint: chỉ worker (SEC-13).
+  EndpointTargetReader: [
+    `${DELIVERY}/use-cases/deliver.use-case.ts`,
+    'src/features/endpoints/adapters/postgres/endpoint-contracts.ts',
+  ],
+  // Chỉ worker: ghi mốc lỗi của endpoint vừa gửi.
+  EndpointHealth: [
+    `${DELIVERY}/use-cases/deliver.use-case.ts`,
+    'src/features/endpoints/adapters/postgres/endpoint-contracts.ts',
+  ],
+  // Trả payload của sự kiện: chỉ worker.
+  EventContentReader: [
+    `${DELIVERY}/use-cases/deliver.use-case.ts`,
+    'src/features/ingestion/adapters/postgres/event-contracts.ts',
+  ],
+  // `GetEvent` đã tìm sự kiện theo đúng app rồi mới hỏi.
+  EventDeliveryReader: [
+    `${DELIVERY}/adapters/postgres/delivery-query-store.ts`,
+    'src/features/ingestion/use-cases/get-event.use-case.ts',
   ],
 };
 
@@ -35,9 +71,12 @@ const FILES = globSync('src/**/*.ts')
   .map((file) => file.replaceAll('\\', '/'))
   .sort();
 
-/** File code của `core` và các module, bỏ test. */
-const BUSINESS_FILES = FILES.filter(
-  (file) => /^src\/(core|features)\//.test(file) && !file.endsWith('.spec.ts'),
+/** Mọi file chạy thật, bỏ test. */
+const SOURCE_FILES = FILES.filter((file) => !file.endsWith('.spec.ts'));
+
+/** File code của `core` và các module. */
+const BUSINESS_FILES = SOURCE_FILES.filter((file) =>
+  /^src\/(core|features)\//.test(file),
 );
 
 /** File nằm sai chỗ hoặc mang tên mơ hồ. */
@@ -64,9 +103,9 @@ describe('module structure', () => {
   });
 
   it.each(Object.entries(UNCHECKED_PORTS))(
-    'only the ownership gate imports %s (ARCH-18)',
+    'only the listed files import %s, which does not check the app (ARCH-18)',
     (port, allowed) => {
-      const users = FILES.filter((file) =>
+      const users = SOURCE_FILES.filter((file) =>
         importedNames(readFileSync(file, 'utf8')).includes(port),
       );
       expect(users).toEqual(allowed);

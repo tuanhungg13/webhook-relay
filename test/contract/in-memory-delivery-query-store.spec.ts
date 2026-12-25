@@ -1,5 +1,5 @@
 import { newId } from '../../src/core/id.js';
-import type { DeliverySummary } from '../../src/features/delivery/ports/delivery-query-store.port.js';
+import type { DeliverySummary } from '../../src/features/delivery/domain/delivery.js';
 import { InMemoryDeliveryQueryStore } from '../fakes/in-memory-delivery-query-store.js';
 import {
   BASE,

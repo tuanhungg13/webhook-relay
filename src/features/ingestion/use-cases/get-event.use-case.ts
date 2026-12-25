@@ -1,9 +1,10 @@
 import type { Id } from '../../../core/id.js';
 import type {
-  EventDeliveries,
+  EventDeliveryReader,
   EventDelivery,
 } from '../contract/ingestion.contract.js';
-import type { EventRecord, EventStore } from '../ports/event-store.port.js';
+import type { EventRecord } from '../domain/event.js';
+import type { EventStore } from '../ports/event-store.port.js';
 
 /** Sự kiện đầy đủ kèm payload và delivery tóm tắt (cũ nhất trước). */
 export interface EventDetail extends EventRecord {
@@ -18,7 +19,7 @@ export type GetEventResult =
 export class GetEvent {
   constructor(
     private readonly store: EventStore,
-    private readonly deliveries: EventDeliveries,
+    private readonly deliveries: EventDeliveryReader,
   ) {}
 
   /** Đọc sự kiện `input.id` của app `input.appId`; đúng app rồi mới hỏi delivery của nó (API-04). */

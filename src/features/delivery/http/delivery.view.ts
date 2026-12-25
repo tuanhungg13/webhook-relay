@@ -1,13 +1,11 @@
 import type {
   AttemptErrorLabel,
-  DeliveryFailedReason,
-  DeliveryStatus,
-} from '../domain/delivery-state.js';
-import type {
   AttemptRecord,
   DeliveryDetail,
+  DeliveryFailedReason,
+  DeliveryStatus,
   DeliverySummary,
-} from '../ports/delivery-query-store.port.js';
+} from '../domain/delivery.js';
 
 /** Delivery trong danh sách (spec 05, mục Delivery); thời gian dạng RFC 3339 UTC. */
 export interface DeliverySummaryView {

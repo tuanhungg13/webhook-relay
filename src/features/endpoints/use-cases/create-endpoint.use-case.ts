@@ -6,7 +6,8 @@ import {
   checkEndpointHost,
   type HostCheckDeps,
 } from './check-endpoint-host.js';
-import type { Endpoint, EndpointStore } from '../ports/endpoint-store.port.js';
+import type { Endpoint } from '../domain/endpoint.js';
+import type { EndpointStore } from '../ports/endpoint-store.port.js';
 
 /** Mặc định của `rate_limit_rps` khi App không gửi (spec 05). */
 const DEFAULT_RATE_LIMIT_RPS = 50;

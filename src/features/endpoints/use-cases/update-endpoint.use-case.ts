@@ -5,8 +5,8 @@ import {
   checkEndpointHost,
   type HostCheckDeps,
 } from './check-endpoint-host.js';
+import type { Endpoint } from '../domain/endpoint.js';
 import type {
-  Endpoint,
   EndpointPatch,
   EndpointStore,
 } from '../ports/endpoint-store.port.js';

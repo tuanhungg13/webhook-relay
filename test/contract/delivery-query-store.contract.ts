@@ -1,16 +1,16 @@
 import type {
+  AttemptRecord,
   DeliveryFailedReason,
   DeliveryStatus,
-} from '../../src/features/delivery/domain/delivery-state.js';
+  DeliverySummary,
+} from '../../src/features/delivery/domain/delivery.js';
 import { type Id, newId } from '../../src/core/id.js';
 import type {
-  AttemptRecord,
   DeliveryListQuery,
   DeliveryQueryStore,
-  DeliverySummary,
 } from '../../src/features/delivery/ports/delivery-query-store.port.js';
 import type { NewDeliveries } from '../../src/features/delivery/ports/pending-delivery-store.port.js';
-import type { EventDeliveries } from '../../src/features/ingestion/contract/ingestion.contract.js';
+import type { EventDeliveryReader } from '../../src/features/ingestion/contract/ingestion.contract.js';
 
 /** Mốc thời gian gốc của các ca test; delivery dựng cách mốc này vài giây. */
 export const BASE = new Date('2026-10-08T10:00:00Z');
@@ -40,7 +40,7 @@ export interface QueryDeliverySeed {
 export interface DeliveryQueryStoreHarness {
   store: DeliveryQueryStore;
   /** Contract mà delivery hiện thực cho module ingestion. */
-  eventDeliveries: EventDeliveries;
+  eventDeliveries: EventDeliveryReader;
   /** `PendingDeliveryStore.insertPending` chạy trong một transaction đã commit. */
   insertPending: (deliveries: NewDeliveries) => Promise<void>;
   addEndpoint: () => Promise<Id<'endpoint'>>;

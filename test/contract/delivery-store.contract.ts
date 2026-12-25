@@ -153,7 +153,7 @@ export function describeDeliveryStoreContract(
 
       expect(claims.map((c) => c.id).sort()).toEqual([due, almostDue].sort());
       for (const c of claims) {
-        expect(c.attemptCount).toBe(0);
+        expect(c.previousAttempts).toBe(0);
         const view = await h.readDelivery(c.id);
         expect(view).toMatchObject({
           status: 'in_flight',
@@ -177,13 +177,13 @@ export function describeDeliveryStoreContract(
       const claims = await claim();
 
       expect(claims).toHaveLength(1);
-      expect(claims[0]).toMatchObject({ id: expired, attemptCount: 2 });
+      expect(claims[0]).toMatchObject({ id: expired, previousAttempts: 2 });
       expect(claims[0]!.leaseToken).not.toBe(oldToken);
       expect((await h.readDelivery(expired)).leaseUntil).toEqual(at(LEASE_MS));
     });
 
     it('gives expired leases at most half of the batch (C8)', async () => {
-      // `attemptCount` đánh dấu nguồn: 5 = hết lease, 0 = đến hạn.
+      // `previousAttempts` đánh dấu nguồn: 5 = hết lease, 0 = đến hạn.
       for (let i = 0; i < 3; i++) {
         await h.addDelivery({
           status: 'in_flight',
@@ -194,7 +194,7 @@ export function describeDeliveryStoreContract(
       }
 
       const sources = (claims: ClaimedDelivery[]) =>
-        claims.map((c) => c.attemptCount).sort((a, b) => a - b);
+        claims.map((c) => c.previousAttempts).sort((a, b) => a - b);
       expect(sources(await claim(NOW, 4))).toEqual([0, 0, 5, 5]);
       // Lượt sau (lease vừa giành còn hạn) chỉ còn 1 hết lease + 1 đến hạn.
       expect(sources(await claim(NOW, 10))).toEqual([0, 5]);

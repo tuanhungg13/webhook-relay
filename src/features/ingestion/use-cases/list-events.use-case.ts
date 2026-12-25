@@ -1,5 +1,6 @@
 import type { Id } from '../../../core/id.js';
-import type { EventStore, EventSummary } from '../ports/event-store.port.js';
+import type { EventSummary } from '../domain/event.js';
+import type { EventStore } from '../ports/event-store.port.js';
 
 /**
  * Kết quả danh sách: một trang (`nextAfterId` là ID cuối trang để lấy trang sau, null khi hết)
@@ -26,9 +27,9 @@ export class ListEvents {
   }): Promise<ListEventsResult> {
     const { appId, limit, ...filter } = input;
     const found = await this.store.list(appId, { ...filter, limit: limit + 1 });
-    if (found === 'invalid_cursor') return { status: 'invalid_cursor' };
-    const events = found.slice(0, limit);
-    const hasMore = found.length > limit;
+    if (found.status === 'invalid_cursor') return found;
+    const events = found.events.slice(0, limit);
+    const hasMore = found.events.length > limit;
     return {
       status: 'ok',
       events,

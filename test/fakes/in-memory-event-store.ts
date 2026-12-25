@@ -1,14 +1,17 @@
 import type { Id } from '../../src/core/id.js';
 import type {
   EventContent,
-  EventContents,
+  EventContentReader,
   EventOwnership,
 } from '../../src/features/ingestion/contract/ingestion.contract.js';
 import type {
-  EventListQuery,
   EventRecord,
-  EventStore,
   EventSummary,
+} from '../../src/features/ingestion/domain/event.js';
+import type {
+  EventListQuery,
+  EventListResult,
+  EventStore,
   IdempotencyClaim,
   IngestOutcome,
   NewEvent,
@@ -31,7 +34,7 @@ interface StoredKey {
  * Luôn trả BẢN SAO (`structuredClone`) như Postgres trả dòng mới mỗi lần đọc.
  */
 export class InMemoryEventStore
-  implements EventStore, EventContents, EventOwnership
+  implements EventStore, EventContentReader, EventOwnership
 {
   private readonly events = new Map<Id<'event'>, NewEvent>();
   private readonly keys = new Map<string, StoredKey>();
@@ -91,23 +94,21 @@ export class InMemoryEventStore
   /**
    * Danh sách mới nhất trước. Cursor chỉ hợp lệ nếu trỏ tới sự kiện của đúng (app, customer).
    */
-  list(
-    appId: Id<'app'>,
-    query: EventListQuery,
-  ): Promise<EventSummary[] | 'invalid_cursor'> {
+  list(appId: Id<'app'>, query: EventListQuery): Promise<EventListResult> {
     const inScope = [...this.events.values()].filter(
       (event) => event.appId === appId && event.customerId === query.customerId,
     );
     const cursor = query.afterId
       ? inScope.find((event) => event.id === query.afterId)
       : undefined;
-    if (query.afterId && !cursor) return Promise.resolve('invalid_cursor');
+    if (query.afterId && !cursor)
+      return Promise.resolve({ status: 'invalid_cursor' });
     const found = inScope
       .filter((event) => query.type === undefined || event.type === query.type)
       .filter((event) => !cursor || isBefore(event, cursor))
       .sort((a, b) => (isBefore(a, b) ? 1 : -1))
       .slice(0, query.limit);
-    return Promise.resolve(found.map(toSummary));
+    return Promise.resolve({ status: 'ok', events: found.map(toSummary) });
   }
 
   /** Cùng hash là trùng (trả sự kiện cũ), khác hash là xung đột. */

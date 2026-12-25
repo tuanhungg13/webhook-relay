@@ -79,7 +79,7 @@ export class PostgresDeliveryStore implements DeliveryStore {
       eventId: idFromUuid('event', row.event_id),
       endpointId: idFromUuid('endpoint', row.endpoint_id),
       leaseToken: row.lease_token,
-      attemptCount: row.attempt_count,
+      previousAttempts: row.attempt_count,
     }));
   }
 

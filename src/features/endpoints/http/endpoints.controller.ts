@@ -184,7 +184,12 @@ export class EndpointsController {
       appId: app.appId,
       id: endpointIdOr404(id),
     });
-    if (result.status === 'not_found') throw notFound();
+    switch (result.status) {
+      case 'deleted':
+        return;
+      case 'not_found':
+        throw notFound();
+    }
   }
 
   /** Vô hiệu hóa (idempotent): `204`. */
@@ -198,7 +203,12 @@ export class EndpointsController {
       appId: app.appId,
       id: endpointIdOr404(id),
     });
-    if (result.status === 'not_found') throw notFound();
+    switch (result.status) {
+      case 'disabled':
+        return;
+      case 'not_found':
+        throw notFound();
+    }
   }
 
   /** Kích hoạt lại (idempotent): `204`. */
@@ -212,7 +222,12 @@ export class EndpointsController {
       appId: app.appId,
       id: endpointIdOr404(id),
     });
-    if (result.status === 'not_found') throw notFound();
+    switch (result.status) {
+      case 'enabled':
+        return;
+      case 'not_found':
+        throw notFound();
+    }
   }
 
   /** Xoay secret: `200` kèm endpoint và `secret` mới (API-35). */

@@ -3,9 +3,9 @@ import type {
   EndpointHealth,
   EndpointOwnership,
   EndpointSubscriptions,
-  EndpointTargets,
+  EndpointTargetReader,
 } from '../../src/features/endpoints/contract/endpoints.contract.js';
-import type { Endpoint } from '../../src/features/endpoints/ports/endpoint-store.port.js';
+import type { Endpoint } from '../../src/features/endpoints/domain/endpoint.js';
 import type { TransactionStep } from '../../src/platform/transaction.js';
 import {
   buildEndpoint,
@@ -15,7 +15,7 @@ import {
 /** Bản hiện thực contract của module endpoints cần kiểm, kèm store để dựng dữ liệu. */
 export interface EndpointContractsHarness extends EndpointStoreHarness {
   contracts: EndpointSubscriptions &
-    EndpointTargets &
+    EndpointTargetReader &
     EndpointHealth &
     EndpointOwnership;
   /** Chạy `step` trong một transaction rồi commit; ném lỗi thì hủy. */

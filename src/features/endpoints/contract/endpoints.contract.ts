@@ -35,7 +35,9 @@ export interface EndpointSubscriptions {
 export interface ActiveEndpointTarget {
   status: 'active';
   url: string;
+  /** Secret đang dùng để ký. */
   secret: string;
+  /** Secret trước lần xoay gần nhất; còn hạn thì worker ký thêm bằng nó (SEC-22). */
   previousSecret: string | null;
   previousSecretExpiresAt: Date | null;
 }
@@ -49,7 +51,7 @@ export type EndpointTarget =
   ActiveEndpointTarget | { status: 'deleted' } | { status: 'disabled' };
 
 /** Đọc đích gửi của một endpoint. */
-export interface EndpointTargets {
+export interface EndpointTargetReader {
   /**
    * Đích gửi ở trạng thái HIỆN TẠI (WRK-06), không phải lúc tạo delivery; `null` nếu endpoint chưa
    * từng tồn tại.

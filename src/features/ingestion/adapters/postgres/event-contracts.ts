@@ -2,12 +2,14 @@ import type pg from 'pg';
 import { type Id, idToUuid } from '../../../../core/id.js';
 import type {
   EventContent,
-  EventContents,
+  EventContentReader,
   EventOwnership,
 } from '../../contract/ingestion.contract.js';
 
 /** Hiện thực các contract mà module ingestion mở cho module khác, trên bảng `events`. */
-export class PostgresEventContracts implements EventContents, EventOwnership {
+export class PostgresEventContracts
+  implements EventContentReader, EventOwnership
+{
   constructor(private readonly pool: pg.Pool) {}
 
   /** Tra bằng khóa chính; `payload` kiểu `jsonb` được `pg` đọc sẵn thành giá trị JavaScript. */

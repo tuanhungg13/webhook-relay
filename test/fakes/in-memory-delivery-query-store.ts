@@ -1,17 +1,19 @@
 import type { Id } from '../../src/core/id.js';
 import type {
   AttemptRecord,
+  DeliverySummary,
+} from '../../src/features/delivery/domain/delivery.js';
+import type {
   DeliveryListQuery,
   DeliveryPosition,
   DeliveryQueryStore,
-  DeliverySummary,
 } from '../../src/features/delivery/ports/delivery-query-store.port.js';
 import type {
   NewDeliveries,
   PendingDeliveryStore,
 } from '../../src/features/delivery/ports/pending-delivery-store.port.js';
 import type {
-  EventDeliveries,
+  EventDeliveryReader,
   EventDelivery,
 } from '../../src/features/ingestion/contract/ingestion.contract.js';
 
@@ -23,12 +25,12 @@ export interface StoredAttempt {
 
 /**
  * Bản giả lưu trong bộ nhớ của phần tạo và đọc delivery (`PendingDeliveryStore`,
- * `DeliveryQueryStore`, contract `EventDeliveries`). Chạy qua cùng bộ contract test với bản
+ * `DeliveryQueryStore`, contract `EventDeliveryReader`). Chạy qua cùng bộ contract test với bản
  * Postgres (ARCH-21). Test dựng dữ liệu bằng cách đẩy thẳng vào các mảng công khai. Không biết
  * delivery thuộc app nào, y như bảng `deliveries`.
  */
 export class InMemoryDeliveryQueryStore
-  implements DeliveryQueryStore, PendingDeliveryStore, EventDeliveries
+  implements DeliveryQueryStore, PendingDeliveryStore, EventDeliveryReader
 {
   /** Mọi delivery, không theo thứ tự nào. */
   readonly deliveries: DeliverySummary[] = [];
