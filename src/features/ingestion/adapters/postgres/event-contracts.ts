@@ -58,15 +58,20 @@ export class PostgresEventContracts
     };
   }
 
-  /** `dispatched_at IS NULL`: fan-out chạy lặp thì giữ mốc lần đầu. */
+  /**
+   * `COALESCE`: fan-out chạy lặp thì giữ mốc lần đầu.
+   *
+   * KHÔNG viết điều kiện `dispatched_at IS NULL`: nó khớp chỉ mục một phần `events_undispatched`, và lúc
+   * hàng đợi vừa rỗng thì Postgres tưởng chỉ mục đó gần như không có gì nên dùng nó thay cho khóa chính.
+   * Tin dồn về là mỗi lần đánh dấu phải dò mọi sự kiện đang tồn (đã đo: 5.000–7.000 trang thay vì 9).
+   */
   async markDispatched(
     id: Id<'event'>,
     at: Date,
     tx: Transaction,
   ): Promise<void> {
     await clientOf(tx).query(
-      `UPDATE events SET dispatched_at = $2
-       WHERE id = $1 AND dispatched_at IS NULL`,
+      'UPDATE events SET dispatched_at = COALESCE(dispatched_at, $2) WHERE id = $1',
       [idToUuid(id), at],
     );
   }

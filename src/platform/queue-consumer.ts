@@ -93,6 +93,10 @@ export class QueueConsumer {
     await Promise.all(this.running);
   }
 
+  /**
+   * Thân vòng đọc: hết chỗ trống thì chờ một tin xong, còn chỗ thì lấy thêm vừa đủ. Chạy tới khi được bảo
+   * dừng; không bao giờ ném lỗi, vì không ai đứng chờ để bắt nó.
+   */
   private async run(): Promise<void> {
     const { signal } = this.stopping;
     let failures = 0;

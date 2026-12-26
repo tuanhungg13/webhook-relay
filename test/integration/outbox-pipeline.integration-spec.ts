@@ -4,12 +4,14 @@ import {
   isRedisUnavailable,
   type Redis,
 } from '../../src/adapters/redis/client.js';
+import { toTransaction } from '../../src/adapters/postgres/transaction.js';
 import { RedisStreamSource } from '../../src/adapters/redis/stream.js';
 import { handleEventMessage } from '../../src/apps/dispatcher/handle-event-message.js';
 import { type Id, idToUuid } from '../../src/core/id.js';
 import { PostgresAccessStore } from '../../src/features/access/adapters/postgres/access-store.js';
 import { CreateApp } from '../../src/features/access/use-cases/create-app.use-case.js';
 import { PostgresEndpointStore } from '../../src/features/endpoints/adapters/postgres/endpoint-store.js';
+import { PostgresEventContracts } from '../../src/features/ingestion/adapters/postgres/event-contracts.js';
 import { PostgresEventStore } from '../../src/features/ingestion/adapters/postgres/event-store.js';
 import { PostgresOutboxStore } from '../../src/features/ingestion/adapters/postgres/outbox-store.js';
 import { PostgresUndispatchedEventStore } from '../../src/features/ingestion/adapters/postgres/undispatched-event-store.js';
@@ -27,6 +29,7 @@ import { buildEndpoint } from '../contract/endpoint-store.contract.js';
 import { buildEvent } from '../contract/event-store.contract.js';
 import { createFanOut } from '../support/fan-out.js';
 import { createTestDatabase } from './postgres-test-db.js';
+import { captureQuery, plannedIndexes } from './query-plan.js';
 import {
   createFreezableProxy,
   createTestRedis,
@@ -251,6 +254,25 @@ describe('dispatcher', () => {
     await vi.waitUntil(async () => (await queued()).length === 0, 10_000);
 
     expect(await countRows('deliveries')).toBe(3);
+  });
+
+  // Bẫy đã đo: lúc hàng đợi rỗng, thống kê nói chỉ mục `events_undispatched` gần như không có gì, nên
+  // Postgres dùng nó thay cho khóa chính và phải dò MỌI sự kiện đang tồn cho mỗi lần đánh dấu.
+  it('marks an event through the primary key, even when the statistics say nothing is waiting', async () => {
+    const [id] = await ingest(500);
+    await pool.query('UPDATE events SET dispatched_at = created_at');
+    await pool.query('VACUUM (ANALYZE) events');
+    await pool.query('UPDATE events SET dispatched_at = NULL');
+
+    const query = await captureQuery((client) =>
+      new PostgresEventContracts(pool).markDispatched(
+        id!,
+        new Date(),
+        toTransaction(client),
+      ),
+    );
+
+    expect(await plannedIndexes(pool, query)).toEqual(['events_pkey']);
   });
 });
 

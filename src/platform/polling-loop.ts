@@ -42,6 +42,7 @@ export class PollingLoop {
     await this.loopDone;
   }
 
+  /** Thân vòng lặp: chạy `step` nối tiếp nhau tới khi được bảo dừng; không bao giờ ném lỗi. */
   private async run(): Promise<void> {
     const { signal } = this.stopping;
     let failures = 0;
