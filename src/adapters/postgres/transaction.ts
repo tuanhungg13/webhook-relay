@@ -11,6 +11,10 @@ import type {
  * Kết nối luôn được trả về pool. `ROLLBACK` cũng lỗi (vd mất kết nối) nghĩa là kết nối đang
  * hỏng: đánh dấu để pool hủy nó thay vì đưa một kết nối kẹt giữa transaction cho request khác.
  * Mức cô lập là READ COMMITTED mặc định của Postgres (ING-03.7).
+ *
+ * Postgres sập giữa hai câu lệnh thì không có câu nào đang chạy để nhận lỗi, nên `pg` báo qua sự kiện 'error'
+ * của kết nối. Phải có người lắng nghe, không thì Node coi là lỗi không bắt được và cả tiến trình chết theo.
+ * Không cần làm gì trong đó: câu lệnh kế tiếp trên kết nối này sẽ tự báo lỗi.
  */
 export async function withTransaction<T>(
   pool: pg.Pool,
@@ -18,6 +22,7 @@ export async function withTransaction<T>(
 ): Promise<T> {
   const client = await pool.connect();
   let brokenConnection: Error | undefined;
+  client.on('error', ignoreLostConnection);
   try {
     await client.query('BEGIN');
     const result = await work(client);
@@ -32,9 +37,13 @@ export async function withTransaction<T>(
     });
     throw error;
   } finally {
+    client.off('error', ignoreLostConnection);
     client.release(brokenConnection);
   }
 }
+
+/** Xem `withTransaction`: mất kết nối được báo bởi câu lệnh kế tiếp. */
+function ignoreLostConnection(): void {}
 
 /**
  * Chạy nhiều bước cùng lúc trên `tx`; có bước lỗi thì ném lỗi đầu tiên, để transaction bị hủy.

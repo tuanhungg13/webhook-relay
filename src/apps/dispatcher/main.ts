@@ -77,7 +77,8 @@ async function main(): Promise<void> {
   exitOnFatalErrors(logger);
 
   // 2. Kết nối và ghép các phần
-  const pool = createPool(config, logger);
+  // Mất kết quả fan-out thì sự kiện vẫn "chưa fan-out", reconciler đẩy lại (R2b) và làm lại không trùng.
+  const pool = createPool(config, logger, { waitForDisk: false });
   const redis = createRedis(config, logger);
   const blockingRedis = createRedis(config, logger);
   const consumer = createConsumer(

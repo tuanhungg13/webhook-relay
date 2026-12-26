@@ -46,7 +46,8 @@ async function main(): Promise<void> {
   const userAgent = readUserAgent();
 
   // 2. Ghép adapter vào use case và vòng lặp
-  const pool = createPool(config, logger);
+  // Mất kết quả gửi thì delivery hết hạn giữ quyền và được gửi lại, đúng cam kết "ít nhất một lần" (D-04).
+  const pool = createPool(config, logger, { waitForDisk: false });
   const store = new PostgresDeliveryStore(pool);
   const sender = new SafeHttpSender({
     resolver: new DnsHostResolver(),
