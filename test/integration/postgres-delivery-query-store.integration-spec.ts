@@ -5,10 +5,6 @@ import { PostgresDeliveryQueryStore } from '../../src/features/delivery/adapters
 import { PostgresPendingDeliveryStore } from '../../src/features/delivery/adapters/postgres/pending-delivery-store.js';
 import { PostgresEndpointStore } from '../../src/features/endpoints/adapters/postgres/endpoint-store.js';
 import { runMigrations } from '../../src/adapters/postgres/migrator.js';
-import {
-  toTransaction,
-  withTransaction,
-} from '../../src/adapters/postgres/transaction.js';
 import { type Id, idFromUuid, idToUuid, newId } from '../../src/core/id.js';
 import { CreateApp } from '../../src/features/access/use-cases/create-app.use-case.js';
 import type { DeliverySummary } from '../../src/features/delivery/domain/delivery.js';
@@ -131,13 +127,7 @@ describeDeliveryQueryStoreContract('postgres', async () => {
   return {
     store,
     eventDeliveries: store,
-    insertPending: (deliveries) =>
-      withTransaction(pool, (client) =>
-        new PostgresPendingDeliveryStore().insertPending(
-          deliveries,
-          toTransaction(client),
-        ),
-      ),
+    pending: new PostgresPendingDeliveryStore(pool),
     addEndpoint: () => addEndpoint(appId),
     addEvent: () => addEvent(appId),
     addDelivery,

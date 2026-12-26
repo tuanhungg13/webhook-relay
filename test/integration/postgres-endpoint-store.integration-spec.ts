@@ -67,27 +67,20 @@ describeEndpointContracts('postgres', async () => {
 
 describe('PostgresEndpointContracts in a transaction', () => {
   // Chạy nhầm trên pool thay vì trên `tx` thì mọi ca khác vẫn xanh, chỉ ca này đỏ.
-  it('MC7: a rolled back transaction leaves no trace of recordOutcome, and sees its own writes', async () => {
+  it('MC7: a rolled back transaction leaves no trace of recordOutcome', async () => {
     const store = new PostgresEndpointStore(pool);
     const contracts = new PostgresEndpointContracts(pool);
     const appId = await createApp();
     const endpoint = buildEndpoint(appId);
     await store.insertWithinLimit(endpoint, LIMIT);
-    const query = { appId, customerId: 'cus_1', type: 'order.created' };
 
     await expect(
       withTransaction(pool, async (client) => {
-        const tx = toTransaction(client);
         await contracts.recordOutcome(
           endpoint.id,
           { succeeded: false, at: new Date() },
-          tx,
+          toTransaction(client),
         );
-        await client.query(
-          'UPDATE endpoints SET disabled_at = now(), disabled_reason = $2 WHERE id = $1',
-          [idToUuid(endpoint.id), 'manual'],
-        );
-        expect(await contracts.findSubscribed(query, tx)).toEqual([]);
         throw new Error('cancel');
       }),
     ).rejects.toThrow('cancel');

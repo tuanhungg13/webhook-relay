@@ -2,7 +2,10 @@ import type { Id } from '../../src/core/id.js';
 import type {
   EventContent,
   EventContentReader,
+  EventDispatchMarker,
   EventOwnership,
+  EventRoute,
+  EventRouteReader,
 } from '../../src/features/ingestion/contract/ingestion.contract.js';
 import type {
   EventRecord,
@@ -16,8 +19,6 @@ import type {
   IngestOutcome,
   NewEvent,
 } from '../../src/features/ingestion/ports/event-store.port.js';
-import type { TransactionStep } from '../../src/platform/transaction.js';
-import { FAKE_TX } from './fake-transaction.js';
 
 /** Một khóa idempotency đã lưu. */
 interface StoredKey {
@@ -34,29 +35,34 @@ interface StoredKey {
  * Luôn trả BẢN SAO (`structuredClone`) như Postgres trả dòng mới mỗi lần đọc.
  */
 export class InMemoryEventStore
-  implements EventStore, EventContentReader, EventOwnership
+  implements
+    EventStore,
+    EventContentReader,
+    EventOwnership,
+    EventRouteReader,
+    EventDispatchMarker
 {
+  /** Sự kiện chưa chuyển sang hàng đợi, theo thứ tự nhận. */
+  readonly outbox: Id<'event'>[] = [];
+  /** Mốc fan-out của từng sự kiện đã fan-out. */
+  readonly dispatchedAt = new Map<Id<'event'>, Date>();
   private readonly events = new Map<Id<'event'>, NewEvent>();
   private readonly keys = new Map<string, StoredKey>();
 
-  /**
-   * Khóa (nếu có) → sự kiện → `onCreated`, y như một transaction của bản Postgres. Bộ nhớ không
-   * hủy được, nên `onCreated` chạy TRƯỚC khi ghi: nó ném lỗi thì chưa có gì được lưu.
-   */
-  async ingest(
-    input: { event: NewEvent; idempotency: IdempotencyClaim | null },
-    onCreated: TransactionStep,
-  ): Promise<IngestOutcome> {
+  /** Khóa (nếu có) → sự kiện → outbox, y như một transaction của bản Postgres. */
+  ingest(input: {
+    event: NewEvent;
+    idempotency: IdempotencyClaim | null;
+  }): Promise<IngestOutcome> {
     const { event, idempotency } = input;
     const mapKey = `${event.appId}|${idempotency?.key}`;
     if (idempotency) {
       const existing = this.keys.get(mapKey);
       // Giống `WHERE created_at < expiresBefore` của Postgres: chỉ khóa còn hạn mới chặn.
       if (existing && existing.createdAt >= idempotency.expiresBefore) {
-        return this.classify(existing, idempotency);
+        return Promise.resolve(this.classify(existing, idempotency));
       }
     }
-    await onCreated(FAKE_TX);
     if (idempotency) {
       this.keys.set(mapKey, {
         eventId: event.id,
@@ -65,7 +71,8 @@ export class InMemoryEventStore
       });
     }
     this.events.set(event.id, structuredClone(event));
-    return { status: 'created' };
+    this.outbox.push(event.id);
+    return Promise.resolve({ status: 'created' });
   }
 
   /** Đọc sự kiện của app kèm payload. */
@@ -84,6 +91,20 @@ export class InMemoryEventStore
     if (!stored) return Promise.resolve(null);
     const { type, createdAt, payload } = stored;
     return Promise.resolve(structuredClone({ id, type, createdAt, payload }));
+  }
+
+  /** Thông tin để tìm endpoint; không kiểm app, như bản Postgres. */
+  findRoute(id: Id<'event'>): Promise<EventRoute | null> {
+    const stored = this.events.get(id);
+    if (!stored) return Promise.resolve(null);
+    const { appId, customerId, type } = stored;
+    return Promise.resolve({ appId, customerId, type });
+  }
+
+  /** Đánh dấu đã fan-out; đánh dấu rồi thì giữ mốc cũ. */
+  markDispatched(id: Id<'event'>, at: Date): Promise<void> {
+    if (!this.dispatchedAt.has(id)) this.dispatchedAt.set(id, at);
+    return Promise.resolve();
   }
 
   /** Sự kiện có tồn tại và thuộc app không. */

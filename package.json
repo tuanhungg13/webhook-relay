@@ -24,13 +24,16 @@
     "lint:arch": "depcruise src tools --config .dependency-cruiser.cjs",
     "check": "pnpm typecheck && pnpm lint && pnpm lint:arch && pnpm test && pnpm test:e2e",
     "test:integration": "vitest run --config ./vitest.config.integration.ts",
-    "db:up": "docker compose -f deploy/compose.yaml up -d --wait postgres",
+    "db:up": "docker compose -f deploy/compose.yaml up -d --wait postgres redis",
     "db:down": "docker compose -f deploy/compose.yaml down",
     "stack:up": "docker compose -f deploy/compose.yaml up -d --build --wait",
     "acceptance": "pnpm stack:up && docker compose -f deploy/compose.yaml run --rm --build acceptance",
     "db:migrate": "nest build && node dist/apps/migrate/main.js",
     "db:schema": "vitest run --config ./vitest.config.integration.ts --update schema-snapshot",
     "admin": "node dist/apps/admin/main.js",
+    "relay": "node --env-file-if-exists=.env dist/apps/relay/main.js",
+    "dispatcher": "node --env-file-if-exists=.env dist/apps/dispatcher/main.js",
+    "reconciler": "node --env-file-if-exists=.env dist/apps/reconciler/main.js",
     "worker": "node --env-file-if-exists=.env dist/apps/worker/main.js"
   },
   "dependencies": {
@@ -41,6 +44,7 @@
     "pg": "^8.23.1",
     "pino": "^10.4.0",
     "raw-body": "^3.0.2",
+    "redis": "6.4.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
     "zod": "^4.6.5"

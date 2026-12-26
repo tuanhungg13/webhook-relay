@@ -60,6 +60,20 @@ export function databaseFields(defaultPoolSize: number) {
   };
 }
 
+/** Biến kết nối Redis, dùng chung cho mọi tiến trình đọc hoặc ghi hàng đợi. */
+export const redisFields = {
+  REDIS_URL: z.url({ protocol: /^rediss?$/ }),
+};
+
+/** Mặc định của `STREAM_MAXLEN` (BP-03). */
+const DEFAULT_STREAM_MAXLEN = 1_000_000;
+
+/** Biến của các tiến trình đẩy tin vào hàng đợi: Redis và ngưỡng cắt bớt hàng đợi quá dài. */
+export const queueWriterFields = {
+  ...redisFields,
+  STREAM_MAXLEN: positiveInt(DEFAULT_STREAM_MAXLEN),
+};
+
 /**
  * Kiểu zod cho biến bật/tắt: chỉ nhận đúng chuỗi `'true'` hoặc `'false'`.
  * Không dùng `z.coerce.boolean()` vì nó đổi mọi chuỗi khác rỗng, kể cả `"false"`, thành `true`.

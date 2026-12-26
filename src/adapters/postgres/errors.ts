@@ -1,3 +1,5 @@
+import { isNetworkError } from '../../platform/network-errors.js';
+
 /**
  * Mã SQLSTATE (mã lỗi chuẩn của Postgres) nghĩa là "database không dùng được lúc này":
  * 53300 quá nhiều kết nối, 57P01/02/03 server đang tắt hoặc khởi động, 57014 quá
@@ -15,16 +17,6 @@ const UNAVAILABLE_SQLSTATES = new Set([
 
 /** Hai ký tự đầu của SQLSTATE thuộc lớp "connection exception". */
 const CONNECTION_EXCEPTION_CLASS = '08';
-
-/** Mã lỗi mạng của Node khi không nối được hoặc nối bị đứt. */
-const UNAVAILABLE_NETWORK_CODES = new Set([
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'ETIMEDOUT',
-  'EPIPE',
-  'ENOTFOUND',
-  'EAI_AGAIN',
-]);
 
 /**
  * Phần đầu thông báo lỗi mà `pg` 8.23 ném ra mà không kèm `code`, đã đo khi Postgres treo.
@@ -45,16 +37,15 @@ const UNAVAILABLE_MESSAGE_PREFIXES = [
  */
 export function isDatabaseUnavailable(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
+  if (isNetworkError(error)) return true;
 
   const { code } = error as Error & { code?: unknown };
-  if (typeof code === 'string') {
-    if (
-      UNAVAILABLE_SQLSTATES.has(code) ||
-      UNAVAILABLE_NETWORK_CODES.has(code) ||
-      code.startsWith(CONNECTION_EXCEPTION_CLASS)
-    ) {
-      return true;
-    }
+  if (
+    typeof code === 'string' &&
+    (UNAVAILABLE_SQLSTATES.has(code) ||
+      code.startsWith(CONNECTION_EXCEPTION_CLASS))
+  ) {
+    return true;
   }
   return UNAVAILABLE_MESSAGE_PREFIXES.some((prefix) =>
     error.message.startsWith(prefix),

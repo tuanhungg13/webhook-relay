@@ -12,6 +12,33 @@ function parse(source: string): ts.SourceFile {
   return ts.createSourceFile('source.ts', source, ts.ScriptTarget.Latest, true);
 }
 
+/** Một chỗ trong file, kèm thứ tìm thấy ở đó. */
+export interface SourceMatch {
+  text: string;
+  /** Số dòng trong file, đếm từ 1. */
+  line: number;
+}
+
+/** Duyệt cả file theo chiều sâu, gom những node mà `pick` trả về chữ (null là bỏ qua). */
+function collect(
+  source: string,
+  pick: (node: ts.Node) => string | null,
+): SourceMatch[] {
+  const file = parse(source);
+  const found: SourceMatch[] = [];
+  /** Kiểm một node rồi đi tiếp xuống các node con. */
+  const visit = (node: ts.Node): void => {
+    const text = pick(node);
+    if (text !== null) {
+      const { line } = file.getLineAndCharacterOfPosition(node.getStart());
+      found.push({ text, line: line + 1 });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
+}
+
 /** `node` có phải đúng tên `name` không (vd `Date`, `process`). */
 function isNamed(node: ts.Node, name: string): boolean {
   return ts.isIdentifier(node) && node.text === name;
@@ -61,6 +88,65 @@ export function findAmbientUses(source: string): AmbientUse[] {
   };
   visit(file);
   return uses;
+}
+
+/** Mọi chuỗi trong file bắt đầu bằng `prefix`, kể cả phần đầu của template string. */
+export function stringsStartingWith(
+  source: string,
+  prefix: string,
+): SourceMatch[] {
+  return collect(source, (node) => {
+    const isText = ts.isStringLiteralLike(node) || ts.isTemplateHead(node);
+    return isText && node.text.startsWith(prefix) ? node.text : null;
+  });
+}
+
+/** Kiểu của kết nối Redis và hàm tạo ra nó (`src/adapters/redis/client.ts`). */
+const REDIS_TYPE = 'Redis';
+const REDIS_FACTORY = 'createRedis';
+
+/** Khai báo `node` có phải của một kết nối Redis không: ghi kiểu `Redis` hoặc gán từ `createRedis`. */
+function declaresRedis(node: ts.Node): boolean {
+  if (
+    !ts.isVariableDeclaration(node) &&
+    !ts.isParameter(node) &&
+    !ts.isPropertySignature(node) &&
+    !ts.isPropertyDeclaration(node)
+  ) {
+    return false;
+  }
+  const { type } = node;
+  if (type && ts.isTypeReferenceNode(type)) {
+    return isNamed(type.typeName, REDIS_TYPE);
+  }
+  return (
+    ts.isVariableDeclaration(node) &&
+    node.initializer !== undefined &&
+    ts.isCallExpression(node.initializer) &&
+    isNamed(node.initializer.expression, REDIS_FACTORY)
+  );
+}
+
+/**
+ * Mọi thành viên của kết nối Redis mà file dùng tới, dạng `tên.thành_viên` (vd `redis.xAdd`). Nhận ra kết
+ * nối theo TÊN đã khai trong chính file đó, nên biến được phá cấu trúc (`const { redis } = deps`) vẫn bị thấy.
+ */
+export function redisMembersUsed(source: string): SourceMatch[] {
+  const names = new Set(
+    collect(source, (node) =>
+      declaresRedis(node)
+        ? (node as ts.NamedDeclaration).name!.getText()
+        : null,
+    ).map(({ text }) => text),
+  );
+  return collect(source, (node) => {
+    if (!ts.isPropertyAccessExpression(node)) return null;
+    const { expression } = node;
+    const owner = ts.isPropertyAccessExpression(expression)
+      ? expression.name.text
+      : expression.getText();
+    return names.has(owner) ? `${owner}.${node.name.text}` : null;
+  });
 }
 
 /** Tên gốc (trước `as`) của mọi thứ file import dạng `{ ... }`. */

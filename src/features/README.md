@@ -1,6 +1,6 @@
 # features — mỗi chức năng một thư mục
 
-`access`, `ingestion`, `endpoints`, `delivery`, `scheduling`, `reconciliation` (tạo khi bắt đầu làm chức năng đó).
+`access`, `ingestion`, `endpoints`, `delivery`. Hẹn giờ và tự phục hồi không có module riêng: module nào tự lo dữ liệu và hàng đợi của module đó, `apps` chỉ gọi theo nhịp (D-29).
 
 Trong mỗi thư mục chức năng, tách theo vai trò. Chỉ có sáu thư mục này, tạo khi cần:
 - `domain/` — đối tượng nghiệp vụ của module (vd `endpoint.ts`: endpoint có những gì) và luật riêng của nó, hàm thuần (vd `retry-policy.ts`). Module khác cần kết quả của luật thì hỏi qua contract; không chuyển luật lên `core`, vì `core` không chứa nghiệp vụ (D-26).
@@ -8,7 +8,7 @@ Trong mỗi thư mục chức năng, tách theo vai trò. Chỉ có sáu thư m�
 - `ports/*.port.ts` — interface mà use case cần, đặt ở đầu file, dưới nó là kiểu vào/ra của các hàm; bên dùng sở hữu interface. **Riêng tư**: chỉ module này và adapter của nó được import.
 - `contract/*.contract.ts` — port nào muốn cho module khác dùng mới ghi ra đây. Chỉ chứa kiểu và interface, không có mã chạy.
 - `http/` — cửa vào: controller, DTO (NestJS chỉ được xuất hiện ở đây, ARCH-11).
-- `adapters/<công nghệ>/` — cửa ra: hiện thực port và contract của chính module này, vd `adapters/postgres/` viết SQL (D-25). Mỗi port có một bộ contract test chạy với mọi adapter của nó (ARCH-21).
+- `adapters/<công nghệ>/` — cửa ra: hiện thực port và contract của chính module này, vd `adapters/postgres/` viết SQL (D-25), `adapters/redis/` đẩy tin vào hàng đợi của module. Mỗi port có một bộ contract test chạy với mọi adapter của nó (ARCH-21).
 
 Quy tắc:
 - Đi một chiều (ARCH-06): `http/` → `use-cases/` → `ports/`, `domain/`. `domain/` chỉ import `core`.
@@ -20,6 +20,7 @@ Quy tắc:
 - `adapters/` chỉ `import type` từ `*.port.ts`, `*.contract.ts`, được dùng `domain/` của chính module, và được dùng phần chung cùng công nghệ ở `src/adapters/`.
 - Không import module khác, trừ `import type` từ contract đã khai báo (ARCH-12): `delivery → endpoints`, `delivery → ingestion`. Module nào được dùng contract nào khai ở bảng `CONTRACT_CONSUMERS` trong `.dependency-cruiser.cjs`, không có tên thì bị cấm. Thêm tên mới thì ghi quyết định vào `spec/02-decisions.md`; không được tạo vòng.
 - Mỗi module tự quản lý bảng của mình (ARCH-16): chỉ `adapters/postgres/` của nó viết SQL lên bảng đó, kể cả `SELECT` và `JOIN`. Thêm bảng mới thì khai chủ sở hữu trong `test/architecture/table-ownership.spec.ts`. Cần dữ liệu của module khác thì thêm hàm vào contract của **module sở hữu**, không viết SQL lên bảng của họ.
+- Hàng đợi và mọi khóa Redis cũng có một chủ (ARCH-26): chỉ `adapters/redis/` của module đó viết tên khóa. Thêm khóa mới thì khai chủ ở `test/architecture/redis-ownership.spec.ts`.
 
 ## Kiểu (interface, type) viết ở đâu (ARCH-25)
 

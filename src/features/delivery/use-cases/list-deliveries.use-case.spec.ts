@@ -33,11 +33,10 @@ function setup(count: number) {
       const eventId = newId('event', createdAt.getTime());
       owners.set(eventId, appId);
       const id = newId('delivery', createdAt.getTime());
-      await store.insertPending({
-        eventId,
-        createdAt,
-        targets: [{ id, endpointId }],
-      });
+      await store.createPending(
+        { eventId, createdAt, targets: [{ id, endpointId }] },
+        () => Promise.resolve(),
+      );
     }
     const own = store.deliveries.filter((d) => d.endpointId === endpointId);
     return { appId, endpointId, newest: own.reverse() };

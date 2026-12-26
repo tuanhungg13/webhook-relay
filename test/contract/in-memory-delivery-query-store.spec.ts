@@ -11,7 +11,7 @@ describeDeliveryQueryStoreContract('in-memory', () => {
   return Promise.resolve({
     store,
     eventDeliveries: store,
-    insertPending: (deliveries) => store.insertPending(deliveries),
+    pending: store,
     addEndpoint: () => Promise.resolve(newId('endpoint', BASE.getTime())),
     addEvent: () => Promise.resolve(newId('event', BASE.getTime())),
     addDelivery: (seed) => {

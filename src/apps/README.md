@@ -1,6 +1,6 @@
 # apps — điểm khởi động
 
-Mỗi tiến trình một thư mục (`api`, sau này `relay`, `dispatcher`, `worker`, `scheduler`, `reconciler`, `admin`).
+Mỗi tiến trình một thư mục: `api`, `relay`, `dispatcher`, `worker`, `reconciler`, `admin`, `migrate`; sau này `scheduler`.
 Đây là nơi **duy nhất** ghép adapter vào use case.
 
 - Được import mọi khu vực; một tiến trình không import tiến trình khác.

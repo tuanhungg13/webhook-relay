@@ -3,7 +3,11 @@ import { PostgresAccessStore } from '../../src/features/access/adapters/postgres
 import { PostgresEventContracts } from '../../src/features/ingestion/adapters/postgres/event-contracts.js';
 import { PostgresEventStore } from '../../src/features/ingestion/adapters/postgres/event-store.js';
 import { runMigrations } from '../../src/adapters/postgres/migrator.js';
-import { type Id, idToUuid } from '../../src/core/id.js';
+import {
+  toTransaction,
+  withTransaction,
+} from '../../src/adapters/postgres/transaction.js';
+import { type Id, idFromUuid, idToUuid } from '../../src/core/id.js';
 import { CreateApp } from '../../src/features/access/use-cases/create-app.use-case.js';
 import { systemClock } from '../../src/platform/clock.js';
 import { createLogger } from '../../src/platform/logger.js';
@@ -11,7 +15,6 @@ import {
   buildClaim,
   buildEvent,
   describeEventStoreContract,
-  noStep,
   TTL_MS,
 } from '../contract/event-store.contract.js';
 import { createTestDatabase } from './postgres-test-db.js';
@@ -62,6 +65,21 @@ describeEventStoreContract('postgres', async () => {
     store: new PostgresEventStore(pool),
     contracts: new PostgresEventContracts(pool),
     createApp,
+    readOutbox: async () => {
+      const { rows } = await pool.query<{ event_id: string }>(
+        'SELECT event_id FROM outbox ORDER BY id',
+      );
+      return rows.map((row) => idFromUuid('event', row.event_id));
+    },
+    dispatchedAt: async (id) => {
+      const { rows } = await pool.query<{ dispatched_at: Date | null }>(
+        'SELECT dispatched_at FROM events WHERE id = $1',
+        [idToUuid(id)],
+      );
+      return rows[0]?.dispatched_at ?? null;
+    },
+    inTransaction: (step) =>
+      withTransaction(pool, (client) => step(toTransaction(client))),
   };
 });
 
@@ -73,13 +91,10 @@ describe('PostgresEventStore idempotency under concurrency', () => {
     const outcomes = await Promise.all(
       Array.from({ length: CONCURRENT_REQUESTS }, () => {
         const event = buildEvent(appId);
-        return store.ingest(
-          {
-            event,
-            idempotency: buildClaim('k-same', 'hash-a', event.createdAt),
-          },
-          noStep,
-        );
+        return store.ingest({
+          event,
+          idempotency: buildClaim('k-same', 'hash-a', event.createdAt),
+        });
       }),
     );
 
@@ -99,13 +114,10 @@ describe('PostgresEventStore idempotency under concurrency', () => {
       Array.from({ length: CONCURRENT_REQUESTS }, (_, i) => {
         const event = buildEvent(appId);
         const hash = i % 2 === 0 ? 'hash-a' : 'hash-b';
-        return store.ingest(
-          {
-            event,
-            idempotency: buildClaim('k-mixed', hash, event.createdAt),
-          },
-          noStep,
-        );
+        return store.ingest({
+          event,
+          idempotency: buildClaim('k-mixed', hash, event.createdAt),
+        });
       }),
     );
 
@@ -123,25 +135,19 @@ describe('PostgresEventStore idempotency under concurrency', () => {
     const store = new PostgresEventStore(pool);
     const appId = await createApp();
     const old = buildEvent(appId);
-    await store.ingest(
-      {
-        event: old,
-        idempotency: buildClaim('k-old', 'hash-a', old.createdAt),
-      },
-      noStep,
-    );
+    await store.ingest({
+      event: old,
+      idempotency: buildClaim('k-old', 'hash-a', old.createdAt),
+    });
 
     const later = new Date(old.createdAt.getTime() + TTL_MS + 3_600_000);
     const outcomes = await Promise.all(
       Array.from({ length: CONCURRENT_REQUESTS }, () => {
         const event = buildEvent(appId, { createdAt: later });
-        return store.ingest(
-          {
-            event,
-            idempotency: buildClaim('k-old', 'hash-a', later),
-          },
-          noStep,
-        );
+        return store.ingest({
+          event,
+          idempotency: buildClaim('k-old', 'hash-a', later),
+        });
       }),
     );
 

@@ -1,5 +1,4 @@
 import type { Id } from '../../../core/id.js';
-import type { TransactionStep } from '../../../platform/transaction.js';
 import type { EventRecord, EventSummary } from '../domain/event.js';
 
 /**
@@ -10,17 +9,16 @@ import type { EventRecord, EventSummary } from '../domain/event.js';
  */
 export interface EventStore {
   /**
-   * Lưu sự kiện trong MỘT transaction: khóa idempotency (nếu có) → sự kiện → `onCreated`
-   * (ING-02). `onCreated` chỉ chạy khi sự kiện là mới; nó ném lỗi thì sự kiện và khóa cũng bị
-   * hủy, lỗi được ném tiếp ra ngoài.
+   * Lưu sự kiện trong MỘT transaction: khóa idempotency (nếu có) → sự kiện → outbox (ING-02). Outbox
+   * chỉ được ghi khi sự kiện là mới, nên mỗi sự kiện được chuyển đi đúng một lần.
    *
    * Phải đúng khi nhiều lời gọi cùng khóa chạy đồng thời: đúng một lời gọi được `'created'`,
    * các lời gọi còn lại `'duplicate'` hoặc `'conflict'`, không lời gọi nào lỗi (ING-03.5).
    */
-  ingest(
-    input: { event: NewEvent; idempotency: IdempotencyClaim | null },
-    onCreated: TransactionStep,
-  ): Promise<IngestOutcome>;
+  ingest(input: {
+    event: NewEvent;
+    idempotency: IdempotencyClaim | null;
+  }): Promise<IngestOutcome>;
 
   /** Đọc sự kiện đầy đủ kèm payload. */
   findById(appId: Id<'app'>, id: Id<'event'>): Promise<EventRecord | null>;
@@ -55,7 +53,7 @@ export interface IdempotencyClaim {
 
 /**
  * Kết quả nhận một sự kiện:
- * - `'created'`: đã lưu sự kiện, và việc kèm theo (`onCreated`) đã chạy xong;
+ * - `'created'`: đã lưu sự kiện và dòng outbox của nó;
  * - `'duplicate'`: khóa đã có với cùng nội dung; trả sự kiện cũ, không ghi gì thêm;
  * - `'conflict'`: khóa đã có nhưng nội dung khác; không ghi gì.
  */
