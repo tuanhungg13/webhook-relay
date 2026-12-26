@@ -178,6 +178,80 @@ describe('api process (e2e, Postgres is down)', () => {
     }
   });
 
+  describe('at capacity (BP-04)', () => {
+    /** Ngân sách vừa đủ hai request nhỏ, mỗi request tính ít nhất 8 KiB. */
+    const TWO_REQUESTS = 2 * 8 * 1024;
+    let busy: INestApplication;
+    let port: number;
+    const sockets: net.Socket[] = [];
+
+    beforeAll(async () => {
+      busy = await createApiTestApp(pool, log.logger, {
+        maxInFlightBodyBytes: TWO_REQUESTS,
+      });
+      await busy.listen(0, '127.0.0.1');
+      port = (busy.getHttpServer().address() as AddressInfo).port;
+    });
+
+    afterAll(async () => {
+      sockets.forEach((socket) => socket.destroy());
+      await busy.close();
+    });
+
+    /** Mở một request gửi dở body, tức là chiếm một chỗ tới khi socket đóng. */
+    async function occupy(): Promise<net.Socket> {
+      const socket = net.connect(port, '127.0.0.1');
+      sockets.push(socket);
+      socket.on('error', () => undefined);
+      await new Promise<void>((ok) => socket.once('connect', () => ok()));
+      socket.write(
+        'POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{',
+      );
+      return socket;
+    }
+
+    /** `POST /echo` với body nhỏ hợp lệ. */
+    const echo = () =>
+      request(busy.getHttpServer())
+        .post('/echo')
+        .set('Content-Type', 'application/json')
+        .send('{"a":1}');
+
+    /** Thử lại tới khi nhận đúng `status` (tối đa 2 giây): socket đóng và mở cần chút thời gian. */
+    async function untilStatus(status: number) {
+      for (let i = 0; i < 40; i++) {
+        const response = await echo();
+        if (response.status === status) return response;
+        await new Promise((ok) => setTimeout(ok, 50));
+      }
+      throw new Error(`never got ${status}`);
+    }
+
+    it('E13: refuses the excess with 429 and Retry-After, recovers when a slot frees', async () => {
+      const first = await occupy();
+      await occupy();
+
+      const refused = await untilStatus(429);
+      expect(refused.body.error.code).toBe('overloaded');
+      expect(refused.headers['retry-after']).toBe('1');
+      expect(refused.headers['x-request-id']).toBeTruthy();
+      // Hệ thống giám sát vẫn phải thấy tiến trình còn sống.
+      await request(busy.getHttpServer()).get('/healthz').expect(200);
+
+      first.destroy();
+      expect((await untilStatus(201)).body).toEqual({ received: { a: 1 } });
+    });
+  });
+
+  it('E14: the key is checked before the body is read', async () => {
+    const response = await request(server())
+      .post('/v1/whoami')
+      .set('Content-Type', 'application/json')
+      .send('{broken')
+      .expect(401);
+    expect(response.body.error.code).toBe('unauthorized');
+  });
+
   it('E9: malformed JSON → 400 invalid_json; empty body → undefined', async () => {
     const bad = await request(server())
       .post('/echo')

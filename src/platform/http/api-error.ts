@@ -11,6 +11,8 @@ export type ApiErrorCode =
   | 'payload_too_large'
   | 'validation_failed'
   | 'limit_exceeded'
+  | 'overloaded'
+  | 'too_many_requests'
   | 'internal'
   | 'unavailable';
 
