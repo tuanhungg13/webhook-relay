@@ -122,6 +122,20 @@ describe('module structure', () => {
   );
 });
 
+describe('durability (D-34)', () => {
+  // Thêm tiến trình vào đây là chấp nhận mất nửa giây kết quả cuối khi Postgres sập. `api` không bao giờ được
+  // có mặt: nó đã trả `202` cho App.
+  it('only processes whose work is redone may commit without waiting for the disk', () => {
+    const relaxed = SOURCE_FILES.filter((file) =>
+      /waitForDisk:\s*false/.test(readFileSync(file, 'utf8')),
+    );
+    expect(relaxed).toEqual([
+      'src/apps/dispatcher/main.ts',
+      'src/apps/worker/main.ts',
+    ]);
+  });
+});
+
 // Bộ kiểm mà không bắt được gì thì mọi test ở trên xanh giả; các ca này giữ cho nó bắt thật.
 describe('the checks themselves', () => {
   it.each([
