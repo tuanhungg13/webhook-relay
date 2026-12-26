@@ -20,8 +20,13 @@ const RESPONSE_SNIPPET_BYTES = 1024;
 const MIN_HTTP_STATUS = 100;
 /** Mã HTTP lớn nhất hợp lệ, khớp CHECK `attempts_http_status_check` của schema. */
 const MAX_HTTP_STATUS = 599;
-/** Số kết nối keep-alive rảnh tối đa mỗi host. */
-const MAX_FREE_SOCKETS = 10;
+/**
+ * Số kết nối keep-alive rảnh tối đa mỗi host. Phải ngang số tin gửi song song: giữ ít hơn thì lúc dồn tin vào
+ * một nơi nhận, phần lớn kết nối vừa dùng xong đã bị đóng, và mở lại tốn hơn cả việc gửi (đã đo: 40% CPU).
+ */
+const MAX_FREE_SOCKETS = 256;
+/** Kết nối rảnh quá chừng này thì đóng, để không giữ mãi kết nối tới những nơi ít tin. */
+const IDLE_SOCKET_TIMEOUT_MS = 15_000;
 /** Cổng mặc định của https. */
 const HTTPS_PORT = 443;
 /** Cổng mặc định của http (chỉ dùng khi `ALLOW_INSECURE_HTTP`). */
@@ -54,6 +59,7 @@ export class SafeHttpSender implements WebhookSender {
   private readonly httpAgent = new http.Agent({
     keepAlive: true,
     maxFreeSockets: MAX_FREE_SOCKETS,
+    timeout: IDLE_SOCKET_TIMEOUT_MS,
   });
   /**
    * `rejectUnauthorized` phải ghi rõ dù mặc định đã là true: không ghi thì biến môi trường
@@ -62,6 +68,7 @@ export class SafeHttpSender implements WebhookSender {
   private readonly httpsAgent = new https.Agent({
     keepAlive: true,
     maxFreeSockets: MAX_FREE_SOCKETS,
+    timeout: IDLE_SOCKET_TIMEOUT_MS,
     rejectUnauthorized: true,
   });
 

@@ -31,6 +31,7 @@ describe('isDatabaseUnavailable', () => {
     'Connection terminated due to connection timeout',
     'timeout exceeded when trying to connect',
     'Client has encountered a connection error and is not queryable',
+    'Query read timeout',
   ])('recognises the pg message %j', (message) => {
     expect(isDatabaseUnavailable(new Error(message))).toBe(true);
   });

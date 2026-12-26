@@ -1,3 +1,4 @@
+import { JobSlots } from './job-slots.js';
 import { errorFields, type Logger } from './logger.js';
 import { backoffDelayMs, OutageLog } from './outage.js';
 import { sleepUnlessStopped } from './sleep.js';
@@ -59,7 +60,7 @@ export interface QueueConsumerOptions {
  */
 export class QueueConsumer {
   private readonly stopping = new AbortController();
-  private readonly running = new Set<Promise<void>>();
+  private readonly slots: JobSlots;
   /** Số tin đang giữ lại chờ hạ tầng sống lại. */
   private waitingOutOutage = 0;
   private lastReclaimAt = -Infinity;
@@ -71,6 +72,7 @@ export class QueueConsumer {
     private readonly deps: QueueConsumerDeps,
     private readonly options: QueueConsumerOptions,
   ) {
+    this.slots = new JobSlots(options.concurrency);
     this.queueOutage = new OutageLog(deps.logger, 'queue is unavailable');
     this.handlerOutage = new OutageLog(
       deps.logger,
@@ -90,24 +92,23 @@ export class QueueConsumer {
   async stop(): Promise<void> {
     this.stopping.abort();
     await this.loopDone;
-    await Promise.all(this.running);
+    await this.slots.drain();
   }
 
   /**
-   * Thân vòng đọc: hết chỗ trống thì chờ một tin xong, còn chỗ thì lấy thêm vừa đủ. Chạy tới khi được bảo
+   * Thân vòng đọc: chờ có chỗ trống rồi lấy thêm vừa đủ. Chạy tới khi được bảo
    * dừng; không bao giờ ném lỗi, vì không ai đứng chờ để bắt nó.
    */
   private async run(): Promise<void> {
     const { signal } = this.stopping;
     let failures = 0;
-    while (!signal.aborted) {
-      const free = this.options.concurrency - this.running.size;
-      if (free === 0) {
-        await Promise.race(this.running);
-        continue;
-      }
+    for (;;) {
+      await this.slots.waitForRoom();
+      if (signal.aborted) return;
       try {
-        for (const message of await this.fetch(free)) this.track(message);
+        for (const message of await this.fetch(this.slots.free)) {
+          this.slots.occupy(this.process(message));
+        }
         failures = 0;
       } catch (error) {
         this.queueOutage.failed(error, { queue: this.options.queue });
@@ -132,12 +133,6 @@ export class QueueConsumer {
       if (abandoned.length > 0) return abandoned;
     }
     return source.read(free);
-  }
-
-  /** Chạy một tin và giữ promise của nó trong `running` tới khi xong. */
-  private track(message: QueueMessage): void {
-    const job = this.process(message).finally(() => this.running.delete(job));
-    this.running.add(job);
   }
 
   /** Xử lý trọn một tin; không bao giờ ném lỗi (WRK-11). */

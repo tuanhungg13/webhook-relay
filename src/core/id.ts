@@ -77,7 +77,7 @@ export function newId<K extends IdKind>(kind: K, nowMs: number): Id<K> {
   bytes.writeUIntBE(nowMs, 0, TIMESTAMP_BYTES); // 6 byte đầu = thời gian
   bytes[6] = 0x70 | (bytes[6] & 0x0f); // 4 bit cao của byte 6 = 0111: phiên bản 7
   bytes[8] = 0x80 | (bytes[8] & 0x3f); // 2 bit cao của byte 8 = 10: biến thể chuẩn RFC
-  return withPrefix(kind, encodeSuffix(BigInt(`0x${bytes.toString('hex')}`)));
+  return withPrefix(kind, encodeSuffix(bytes));
 }
 
 /**
@@ -103,17 +103,14 @@ export function idFromUuid<K extends IdKind>(kind: K, uuid: string): Id<K> {
     throw new Error(`invalid uuid: ${JSON.stringify(uuid)}`);
   return withPrefix(
     kind,
-    encodeSuffix(BigInt(`0x${uuid.replaceAll('-', '')}`)),
+    encodeSuffix(Buffer.from(uuid.replaceAll('-', ''), 'hex')),
   );
 }
 
 /** Đổi TypeID sang UUID dạng `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` để dùng với Postgres. */
 export function idToUuid(id: Id<IdKind>): string {
-  // Lấy phần sau dấu `_`, giải mã ra số 128 bit, viết lại thành đủ 32 ký tự hex.
-  const suffix = id.slice(id.lastIndexOf('_') + 1);
-  const hex = decodeSuffix(suffix)
-    .toString(16)
-    .padStart(UUID_BYTES * 2, '0');
+  // Lấy phần sau dấu `_`, giải mã ra 16 byte, viết lại thành 32 ký tự hex.
+  const hex = decodeSuffix(id.slice(id.lastIndexOf('_') + 1)).toString('hex');
   // Chèn dấu gạch ngang theo nhóm 8-4-4-4-12.
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
@@ -123,21 +120,49 @@ function withPrefix<K extends IdKind>(kind: K, suffix: string): Id<K> {
   return `${ID_PREFIXES[kind]}_${suffix}` as Id<K>;
 }
 
-/** Viết số 128 bit thành 26 ký tự base32: mỗi lần lấy 5 bit cuối làm một ký tự, đi từ phải sang. */
-function encodeSuffix(value: bigint): string {
-  let remaining = value;
+/**
+ * Viết 16 byte thành 26 ký tự base32, mỗi ký tự 5 bit. 128 bit không chia hết cho 5 nên coi như có thêm 2 bit
+ * 0 ở đầu (130 = 26 × 5).
+ *
+ * Tính trên số nguyên nhỏ chứ không dùng `BigInt`: đổi ID chạy hàng chục lần cho mỗi sự kiện, và cách này
+ * nhanh hơn hơn hai lần (đã đo).
+ */
+function encodeSuffix(bytes: Buffer): string {
+  let pending = 0; // các bit đã đọc mà chưa viết ra
+  let pendingBits = 2; // 2 bit 0 thêm ở đầu
   let suffix = '';
-  for (let i = 0; i < SUFFIX_LENGTH; i++) {
-    suffix = ALPHABET[Number(remaining & 31n)] + suffix; // 31 = 0b11111: lấy 5 bit cuối
-    remaining >>= 5n; // bỏ 5 bit vừa lấy
+  for (const byte of bytes) {
+    pending = (pending << 8) | byte;
+    pendingBits += 8;
+    while (pendingBits >= 5) {
+      pendingBits -= 5;
+      suffix += ALPHABET[(pending >> pendingBits) & 31]; // 31 = 0b11111: lấy 5 bit
+    }
+    pending &= (1 << pendingBits) - 1; // bỏ các bit vừa viết
   }
   return suffix;
 }
 
-/** Ngược lại với encodeSuffix: đọc từng ký tự từ trái sang, mỗi ký tự góp thêm 5 bit vào số. */
-function decodeSuffix(suffix: string): bigint {
-  let value = 0n;
-  for (const char of suffix)
-    value = (value << 5n) | BigInt(ALPHABET.indexOf(char));
-  return value;
+/** Mã ký tự (ASCII) → giá trị 0..31 của nó trong `ALPHABET`. */
+const VALUE_OF_CHAR = new Uint8Array(128);
+for (const [value, char] of [...ALPHABET].entries()) {
+  VALUE_OF_CHAR[char.charCodeAt(0)] = value;
+}
+
+/** Ngược lại với `encodeSuffix`: mỗi ký tự góp 5 bit, bỏ 2 bit đầu, đủ 8 bit thì thành một byte. */
+function decodeSuffix(suffix: string): Buffer {
+  const bytes = Buffer.alloc(UUID_BYTES);
+  let pending = 0;
+  let pendingBits = -2; // 2 bit thêm ở đầu không thuộc về byte nào
+  let index = 0;
+  for (let i = 0; i < suffix.length; i++) {
+    pending = (pending << 5) | VALUE_OF_CHAR[suffix.charCodeAt(i)]!;
+    pendingBits += 5;
+    if (pendingBits >= 8) {
+      pendingBits -= 8;
+      bytes[index++] = pending >> pendingBits;
+      pending &= (1 << pendingBits) - 1;
+    }
+  }
+  return bytes;
 }

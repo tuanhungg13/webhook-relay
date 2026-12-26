@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { idFromUuid, idToUuid, newId, parseId } from './id.js';
 
 const SUFFIX_OF_UUID_V7_EXAMPLE = '01h455vb4pex5vsknk084sn02q';
@@ -20,6 +21,23 @@ describe('idFromUuid / idToUuid', () => {
 
     expect(id).toBe(`evt_${suffix}`);
     expect(idToUuid(id)).toBe(uuid);
+  });
+
+  // Đối chiếu với cách tính theo đúng định nghĩa: coi UUID là một số 128 bit viết ở hệ 32.
+  it('matches the definition of the encoding on random UUIDs', () => {
+    const alphabet = '0123456789abcdefghjkmnpqrstvwxyz';
+    for (let i = 0; i < 2_000; i++) {
+      const uuid = randomUUID();
+      let value = BigInt(`0x${uuid.replaceAll('-', '')}`);
+      let suffix = '';
+      for (let digit = 0; digit < 26; digit++) {
+        suffix = alphabet[Number(value % 32n)] + suffix;
+        value /= 32n;
+      }
+      const id = idFromUuid('event', uuid);
+      expect(id).toBe(`evt_${suffix}`);
+      expect(idToUuid(id)).toBe(uuid);
+    }
   });
 
   it('uses the prefix of each kind (DAT-02)', () => {

@@ -1,9 +1,13 @@
 import { ErrorReply } from 'redis';
+import { MicroBatcher } from '../../platform/micro-batcher.js';
 import type {
   MessageSource,
   QueueMessage,
 } from '../../platform/queue-consumer.js';
 import type { Redis } from './client.js';
+
+/** Số tin tối đa xác nhận bằng một lượt lệnh. */
+const MAX_ACK_BATCH = 500;
 
 /** Tên trường duy nhất trong mỗi tin: ID của việc cần làm (ARC-10). */
 const ID_FIELD = 'id';
@@ -68,6 +72,16 @@ export interface RedisStreamSourceOptions {
 
 /** Đọc tin từ một Redis Stream qua nhóm đọc. */
 export class RedisStreamSource implements MessageSource {
+  /** Tin thường xong cả loạt cùng lúc, nên xác nhận cả loạt bằng một lượt lệnh (D-32). */
+  private readonly acks = new MicroBatcher<string, void>(
+    async (messageIds) => {
+      await this.ackAll(messageIds);
+      return messageIds.map(() => undefined);
+    },
+    // Chia nhỏ vô ích: xác nhận lỗi là do Redis chứ không do tin nào cả, và tin sẽ được giao lại.
+    { maxBatch: MAX_ACK_BATCH, maxConcurrent: 1, shouldSplit: () => false },
+  );
+
   constructor(
     private readonly deps: RedisStreamSourceDeps,
     private readonly options: RedisStreamSourceOptions,
@@ -127,17 +141,22 @@ export class RedisStreamSource implements MessageSource {
     });
   }
 
+  /** Xem `ackAll`. */
+  ack(messageId: string): Promise<void> {
+    return this.acks.call(messageId);
+  }
+
   /**
    * Xác nhận xong rồi XÓA tin. Chỉ `XACK` thì tin vẫn nằm lại mãi (đã đo): độ dài hàng đợi không còn
    * nói lên số việc đang chờ, và Redis đầy thì không tự thoát ra được. Xóa được vì mỗi stream chỉ có
    * một nhóm đọc.
    */
-  async ack(messageId: string): Promise<void> {
+  private async ackAll(messageIds: string[]): Promise<void> {
     const { stream, group } = this.options;
     await this.deps.redis
       .multi()
-      .xAck(stream, group, messageId)
-      .xDel(stream, messageId)
+      .xAck(stream, group, messageIds)
+      .xDel(stream, messageIds)
       .exec();
   }
 

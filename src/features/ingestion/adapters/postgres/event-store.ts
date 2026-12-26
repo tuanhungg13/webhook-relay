@@ -9,7 +9,7 @@ import type {
   IngestOutcome,
   NewEvent,
 } from '../../ports/event-store.port.js';
-import { withTransaction } from '../../../../adapters/postgres/transaction.js';
+import { createPostgresBatcher } from '../../../../adapters/postgres/batching.js';
 
 /** Một dòng `events` (không payload) như `pg` trả về. */
 interface EventRow {
@@ -26,38 +26,76 @@ interface EventDetailRow extends EventRow {
 
 /** Khóa idempotency đã có cùng sự kiện nó trỏ tới. */
 interface ExistingKeyRow {
+  app_id: string;
+  key: string;
   request_hash: Buffer;
   event_id: string;
   event_created_at: Date;
 }
+
+/** Một lần gửi sự kiện đang đợi ghi. */
+interface QueuedIngest {
+  event: NewEvent;
+  idempotency: IdempotencyClaim | null;
+  /** Payload đã đổi ra chuỗi đúng một lần: vừa để ghi, vừa để biết lô nặng bao nhiêu. */
+  payloadJson: string;
+}
+
+/** Hỏi khóa idempotency đang trỏ tới sự kiện nào. */
+interface KeyLookup {
+  appId: Id<'app'>;
+  claim: IdempotencyClaim;
+}
+
+/**
+ * Tổng độ dài payload tối đa của một lô (khoảng 4 MB). Payload được phép tới 256 KiB, nên chỉ giới hạn số
+ * lượng thì một lô có thể tới hơn 30 MB.
+ */
+const MAX_BATCH_PAYLOAD_CHARS = 4 * 1024 * 1024;
 
 /**
  * Hiện thực port `EventStore` bằng Postgres (bảng `events`, `idempotency_keys`, `outbox`).
  * TypeID đổi sang UUID ở đây (DAT-03); giá trị truyền qua tham số `$n` để chống SQL injection.
  */
 export class PostgresEventStore implements EventStore {
+  /** Ghi theo lô (D-32): mọi sự kiện tới cùng lúc đi chung một câu lệnh và một lần chờ ghi đĩa. */
+  private readonly inserts = createPostgresBatcher(
+    (items: QueuedIngest[]) => insertEvents(this.pool, items),
+    { of: (item) => item.payloadJson.length, max: MAX_BATCH_PAYLOAD_CHARS },
+  );
+  /** Tra khóa đã có, cũng theo lô: App gửi lại hàng loạt sau một lần lỗi mạng thì chỗ này mới đông. */
+  private readonly keyLookups = createPostgresBatcher((lookups: KeyLookup[]) =>
+    readExistingKeys(this.pool, lookups),
+  );
+
   constructor(private readonly pool: pg.Pool) {}
 
   /**
-   * Nhận sự kiện trong một transaction: khóa idempotency → sự kiện → outbox (ING-02).
+   * Nhận sự kiện: ghi khóa idempotency, sự kiện và outbox trong một câu lệnh, tức là một transaction
+   * (ING-02). Chỉ trả về sau khi đã commit.
    *
-   * Khóa ghi TRƯỚC sự kiện (ING-03.6): request thua cuộc đụng khóa là dừng ngay, không bao giờ
-   * ghi payload. Khóa ngoại tới sự kiện được hoãn tới COMMIT nên thứ tự này hợp lệ.
+   * Khóa còn hiệu lực của lần gửi khác thì không ghi gì, rồi đọc khóa đó để biết là gửi lại hay xung đột.
+   * Đọc ở câu lệnh RIÊNG: bên thắng có thể vừa commit xong, câu lệnh cũ không thấy được dữ liệu đó.
    */
-  ingest(input: {
+  async ingest(input: {
     event: NewEvent;
     idempotency: IdempotencyClaim | null;
   }): Promise<IngestOutcome> {
     const { event, idempotency } = input;
-    return withTransaction(this.pool, async (client) => {
-      if (idempotency) {
-        const claimed = await claimKey(client, event, idempotency);
-        if (!claimed) return readExistingKey(client, event.appId, idempotency);
-      }
-      await insertEvent(client, event);
-      await insertOutbox(client, event);
-      return { status: 'created' };
+    const created = await this.inserts.call({
+      event,
+      idempotency,
+      payloadJson: JSON.stringify(event.payload),
     });
+    if (created) return { status: 'created' };
+    const outcome = await this.keyLookups.call({
+      appId: event.appId,
+      claim: idempotency!, // không có khóa thì luôn được tạo
+    });
+    // Chỉ xảy ra nếu job xóa dữ liệu cũ vừa dọn khóa này giữa hai câu lệnh; ném lỗi để App gửi lại (lần
+    // sau sẽ thấy khóa trống) thay vì đoán kết quả.
+    if (!outcome) throw new Error('idempotency key disappeared during ingest');
+    return outcome;
   }
 
   /** Đọc sự kiện của app kèm payload. */
@@ -116,100 +154,118 @@ export class PostgresEventStore implements EventStore {
 }
 
 /**
- * Ghi khóa idempotency. Trả true nếu request này giữ được khóa (khóa mới, hoặc khóa cũ đã hết
- * hạn nên bị ghi đè), false nếu khóa còn hiệu lực của request khác.
+ * Câu ghi cả lô (spec 06). Ba phần:
+ * - `k`: giữ khóa idempotency TRƯỚC (ING-03.6). `ON CONFLICT DO UPDATE ... WHERE` là nguyên tử: 50 request
+ *   cùng khóa thì đúng một request giữ được, các request kia chờ nó commit rồi thấy 0 dòng. Khóa hết hạn thì
+ *   bị ghi đè, và `created_at` phải đặt lại, không thì mỗi lần gửi lại lại tạo thêm một sự kiện.
+ * - `e`: chỉ ghi sự kiện không có khóa hoặc đã giữ được khóa. Khóa ngoại từ khóa tới sự kiện được hoãn tới
+ *   COMMIT nên thứ tự này hợp lệ. `dispatched_at` để rỗng: dispatcher làm xong mới đánh dấu.
+ * - Phần cuối: ghi outbox, lời nhắc cho relay rằng sự kiện chưa được chuyển sang hàng đợi (D-06).
  *
- * Một câu `INSERT ... ON CONFLICT DO UPDATE ... WHERE` là nguyên tử: 50 request đồng thời cùng
- * khóa thì Postgres cho đúng một request ghi, các request kia chờ nó commit rồi thấy 0 dòng.
- * `created_at` phải đặt lại khi ghi đè: không thì khóa vừa trỏ sang sự kiện mới vẫn bị coi là
- * hết hạn và mỗi lần gửi lại lại tạo thêm một sự kiện.
+ * Payload gửi dạng chuỗi rồi ép `::jsonb`, để `pg` không tự đổi object theo cách khác.
  */
-async function claimKey(
-  client: pg.PoolClient,
-  event: NewEvent,
-  claim: IdempotencyClaim,
-): Promise<boolean> {
-  const { rowCount } = await client.query(
-    `INSERT INTO idempotency_keys (app_id, key, event_id, request_hash, created_at)
-     VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (app_id, key) DO UPDATE SET
-       event_id = EXCLUDED.event_id,
-       request_hash = EXCLUDED.request_hash,
-       created_at = EXCLUDED.created_at
-     WHERE idempotency_keys.created_at < $6`,
-    [
-      idToUuid(event.appId),
-      claim.key,
-      idToUuid(event.id),
-      claim.requestHash,
-      event.createdAt,
-      claim.expiresBefore,
-    ],
-  );
-  return rowCount === 1;
+const INSERT_EVENTS_SQL = `
+  WITH input AS (
+    SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::text[],
+      $6::timestamptz[], $7::text[], $8::bytea[], $9::timestamptz[])
+      AS t(id, app_id, customer_id, type, payload, created_at, key, request_hash, expires_before)
+  ), k AS (
+    INSERT INTO idempotency_keys AS held (app_id, key, event_id, request_hash, created_at)
+    SELECT app_id, key, id, request_hash, created_at FROM input WHERE key IS NOT NULL
+    ON CONFLICT (app_id, key) DO UPDATE SET
+      event_id = EXCLUDED.event_id,
+      request_hash = EXCLUDED.request_hash,
+      created_at = EXCLUDED.created_at
+    WHERE held.created_at < (
+      SELECT expires_before FROM input WHERE app_id = held.app_id AND key = held.key)
+    RETURNING event_id
+  ), e AS (
+    INSERT INTO events (id, app_id, customer_id, type, payload, created_at)
+    SELECT id, app_id, customer_id, type, payload::jsonb, created_at FROM input
+    WHERE key IS NULL OR id IN (SELECT event_id FROM k)
+    RETURNING id, created_at
+  )
+  INSERT INTO outbox (event_id, created_at) SELECT id, created_at FROM e
+  RETURNING event_id`;
+
+/** Khóa idempotency chỉ có nghĩa trong một app. ID không chứa dấu cách nên ghép kiểu này không thể nhầm. */
+function keyOf(appId: Id<'app'>, key: string): string {
+  return `${appId} ${key}`;
 }
 
 /**
- * Đọc khóa đang giữ chỗ để phân loại: cùng hash là `duplicate` (trả sự kiện cũ), khác hash là
- * `conflict`. Không ghi gì nên transaction kết thúc rỗng.
- *
- * Không thấy dòng nào chỉ xảy ra nếu job xóa dữ liệu cũ vừa dọn khóa này giữa hai câu lệnh;
- * ném lỗi để App gửi lại (an toàn vì lần gửi lại sẽ thấy khóa trống) thay vì đoán kết quả.
+ * Bỏ các lần gửi trùng khóa trong cùng một lô, giữ lần đầu: một câu `INSERT` không được đụng cùng một dòng
+ * hai lần. Rồi xếp theo khóa: mọi tiến trình khóa dòng theo cùng một thứ tự thì hai lô không chờ vòng nhau
+ * (deadlock).
  */
-async function readExistingKey(
-  client: pg.PoolClient,
-  appId: Id<'app'>,
-  claim: IdempotencyClaim,
-): Promise<IngestOutcome> {
-  const { rows } = await client.query<ExistingKeyRow>(
-    `SELECT k.request_hash, e.id AS event_id, e.created_at AS event_created_at
-     FROM idempotency_keys k JOIN events e ON e.id = k.event_id
-     WHERE k.app_id = $1 AND k.key = $2`,
-    [idToUuid(appId), claim.key],
-  );
-  const existing = rows[0];
-  if (!existing) throw new Error('idempotency key disappeared during ingest');
-  if (!existing.request_hash.equals(claim.requestHash)) {
-    return { status: 'conflict' };
+function firstPerKey(items: QueuedIngest[]): QueuedIngest[] {
+  const byKey = new Map<string, QueuedIngest>();
+  for (const item of items) {
+    const { event, idempotency } = item;
+    // Không có khóa thì dùng chính ID sự kiện: không bao giờ trùng.
+    const key = keyOf(event.appId, idempotency?.key ?? event.id);
+    if (!byKey.has(key)) byKey.set(key, item);
   }
-  return {
-    status: 'duplicate',
-    eventId: idFromUuid('event', existing.event_id),
-    createdAt: existing.event_created_at,
-  };
+  return [...byKey]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([, item]) => item);
+}
+
+/** Ghi một lô; trả về từng lần gửi có tạo ra sự kiện mới không (xem `INSERT_EVENTS_SQL`). */
+async function insertEvents(
+  pool: pg.Pool,
+  items: QueuedIngest[],
+): Promise<boolean[]> {
+  const rows = firstPerKey(items);
+  const events = rows.map(({ event }) => event);
+  const claims = rows.map(({ idempotency }) => idempotency);
+  const result = await pool.query<{ event_id: string }>(INSERT_EVENTS_SQL, [
+    events.map((event) => idToUuid(event.id)),
+    events.map((event) => idToUuid(event.appId)),
+    events.map((event) => event.customerId),
+    events.map((event) => event.type),
+    rows.map(({ payloadJson }) => payloadJson),
+    events.map((event) => event.createdAt),
+    claims.map((claim) => claim?.key ?? null),
+    claims.map((claim) => claim?.requestHash ?? null),
+    claims.map((claim) => claim?.expiresBefore ?? null),
+  ]);
+  const created = new Set(result.rows.map((row) => row.event_id));
+  return items.map(({ event }) => created.has(idToUuid(event.id)));
 }
 
 /**
- * Ghi sự kiện. `dispatched_at` để rỗng: chưa tạo delivery nào, dispatcher làm sau rồi mới đánh dấu.
- * Payload gửi dạng chuỗi JSON rồi ép `::jsonb`, để `pg` không tự đổi object theo cách khác.
+ * Đọc các khóa đang giữ chỗ để phân loại: cùng hash là `duplicate` (trả sự kiện cũ), khác hash là
+ * `conflict`; khóa không còn thì null.
  */
-async function insertEvent(
-  client: pg.PoolClient,
-  event: NewEvent,
-): Promise<void> {
-  await client.query(
-    `INSERT INTO events (id, app_id, customer_id, type, payload, created_at)
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
+async function readExistingKeys(
+  pool: pg.Pool,
+  lookups: KeyLookup[],
+): Promise<(IngestOutcome | null)[]> {
+  const { rows } = await pool.query<ExistingKeyRow>(
+    `SELECT k.app_id, k.key, k.request_hash, e.id AS event_id, e.created_at AS event_created_at
+     FROM idempotency_keys k JOIN events e ON e.id = k.event_id
+     WHERE (k.app_id, k.key) IN (SELECT * FROM unnest($1::uuid[], $2::text[]))`,
     [
-      idToUuid(event.id),
-      idToUuid(event.appId),
-      event.customerId,
-      event.type,
-      JSON.stringify(event.payload),
-      event.createdAt,
+      lookups.map(({ appId }) => idToUuid(appId)),
+      lookups.map(({ claim }) => claim.key),
     ],
   );
-}
-
-/** Ghi dòng outbox: lời nhắc cho relay rằng sự kiện này chưa được chuyển sang hàng đợi (D-06). */
-async function insertOutbox(
-  client: pg.PoolClient,
-  event: NewEvent,
-): Promise<void> {
-  await client.query(
-    'INSERT INTO outbox (event_id, created_at) VALUES ($1, $2)',
-    [idToUuid(event.id), event.createdAt],
+  const held = new Map(
+    rows.map((row) => [keyOf(idFromUuid('app', row.app_id), row.key), row]),
   );
+  return lookups.map(({ appId, claim }) => {
+    const existing = held.get(keyOf(appId, claim.key));
+    if (!existing) return null;
+    if (!existing.request_hash.equals(claim.requestHash)) {
+      return { status: 'conflict' };
+    }
+    return {
+      status: 'duplicate',
+      eventId: idFromUuid('event', existing.event_id),
+      createdAt: existing.event_created_at,
+    };
+  });
 }
 
 /** Đổi một dòng `events` sang `EventSummary`; UUID thành TypeID (DAT-03). */

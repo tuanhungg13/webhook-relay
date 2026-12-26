@@ -59,7 +59,7 @@ function createConsumer(
     },
     {
       queue: EVENT_STREAM,
-      concurrency: config.DB_POOL_SIZE,
+      concurrency: config.DISPATCHER_CONCURRENCY,
       reclaimIntervalMs: config.XAUTOCLAIM_INTERVAL,
       maxDeliveries: config.MAX_DELIVERY_COUNT,
     },
@@ -100,7 +100,10 @@ async function main(): Promise<void> {
   // 4. Nối được Redis rồi mới bắt đầu
   await Promise.all([whenReady(redis), whenReady(blockingRedis)]);
   consumer.start();
-  logger.info({ concurrency: config.DB_POOL_SIZE }, 'dispatcher started');
+  logger.info(
+    { concurrency: config.DISPATCHER_CONCURRENCY },
+    'dispatcher started',
+  );
 }
 
 main().catch((error: unknown) => {

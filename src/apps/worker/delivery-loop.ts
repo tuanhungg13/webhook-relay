@@ -7,6 +7,7 @@ import {
   errorLabel,
 } from '../../features/delivery/use-cases/deliver.use-case.js';
 import type { Clock } from '../../platform/clock.js';
+import { JobSlots } from '../../platform/job-slots.js';
 import { errorFields, type Logger } from '../../platform/logger.js';
 
 /** Phần logger vòng lặp dùng; test truyền bản giả. */
@@ -31,12 +32,12 @@ export interface DeliveryLoopOptions {
  * Vòng lặp lấy việc của worker giai đoạn 1 (D-23): quét Postgres giành tối đa số chỗ trống,
  * chạy song song, hết việc thì ngủ `idleSleepMs`.
  *
- * Backpressure (WRK-07, NODE-01): đủ `concurrency` việc thì chờ một việc xong mới quét tiếp, nên
- * việc chờ nằm trong DB chứ không dồn trong bộ nhớ. Lỗi của một việc được bắt và log trong
+ * Backpressure (WRK-07, NODE-01): đủ `concurrency` việc thì chờ có chỗ trống mới quét tiếp, nên việc
+ * chờ nằm trong DB chứ không dồn trong bộ nhớ. Lỗi của một việc được bắt và log trong
  * phạm vi việc đó (WRK-11); delivery giữ `in_flight` và được giành lại sau khi hết lease.
  */
 export class DeliveryLoop {
-  private readonly running = new Set<Promise<void>>();
+  private readonly slots: JobSlots;
   private stopping = false;
   /** Đánh thức giấc ngủ đang diễn ra (nếu có), để `stop` không phải chờ hết giờ ngủ. */
   private wake: (() => void) | null = null;
@@ -45,7 +46,9 @@ export class DeliveryLoop {
   constructor(
     private readonly deps: DeliveryLoopDeps,
     private readonly options: DeliveryLoopOptions,
-  ) {}
+  ) {
+    this.slots = new JobSlots(options.concurrency);
+  }
 
   /** Bắt đầu vòng lặp (chạy nền, không chờ). */
   start(): void {
@@ -61,19 +64,17 @@ export class DeliveryLoop {
     this.stopping = true;
     this.wake?.();
     await this.loopDone;
-    await Promise.all(this.running);
+    await this.slots.drain();
   }
 
-  /** Mỗi lượt: đầy chỗ thì chờ một việc xong; không thì giành và chạy; thiếu việc thì ngủ. */
+  /** Mỗi lượt: chờ có chỗ trống, giành việc rồi chạy; thiếu việc thì ngủ. */
   private async run(): Promise<void> {
-    while (!this.stopping) {
-      const free = this.options.concurrency - this.running.size;
-      if (free === 0) {
-        await Promise.race(this.running);
-        continue;
-      }
+    for (;;) {
+      await this.slots.waitForRoom();
+      if (this.stopping) return;
+      const { free } = this.slots;
       const claims = await this.claim(free);
-      for (const claim of claims) this.track(claim);
+      for (const claim of claims) this.slots.occupy(this.process(claim));
       // Được ít hơn số chỗ trống nghĩa là tạm hết việc đến hạn: ngủ thay vì quét dồn dập.
       if (claims.length < free) await this.sleep(this.options.idleSleepMs);
     }
@@ -95,12 +96,6 @@ export class DeliveryLoop {
       );
       return [];
     }
-  }
-
-  /** Chạy một việc và giữ promise của nó trong `running` tới khi xong. */
-  private track(claim: ClaimedDelivery): void {
-    const job = this.process(claim).finally(() => this.running.delete(job));
-    this.running.add(job);
   }
 
   /** Xử lý một delivery, log kết quả; không bao giờ ném lỗi (WRK-11). */

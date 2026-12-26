@@ -83,6 +83,25 @@ describe('RedisStreamSource on real Redis', () => {
     expect((await source.reclaim(10)).map((m) => m.body)).toEqual(['b']);
   });
 
+  it('acknowledges messages that finish together, and only those', async () => {
+    const ids = Array.from({ length: 50 }, (_, i) => `job-${i}`);
+    await appendToStream(redis.redis, TARGET, ids);
+    const source = await createSource('c1');
+    const messages = await readSome(source, 50);
+
+    await Promise.all(
+      messages.slice(0, 47).map((m) => source.ack(m.messageId)),
+    );
+
+    expect(await redis.redis.xLen(TARGET.stream)).toBe(3);
+    await sleep(MIN_IDLE_MS + 20);
+    expect((await source.reclaim(50)).map((m) => m.body)).toEqual([
+      'job-47',
+      'job-48',
+      'job-49',
+    ]);
+  });
+
   it('reclaim takes abandoned messages, counts deliveries, and two members never take the same one (DIS-05)', async () => {
     await appendToStream(redis.redis, TARGET, ['a']);
     const dead = await createSource('dead');

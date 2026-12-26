@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { createPostgresBatcher } from '../../../../adapters/postgres/batching.js';
 import { type Id, idFromUuid, idToUuid } from '../../../../core/id.js';
 import type {
   AccessStore,
@@ -13,6 +14,12 @@ import type {
  *   vào chuỗi SQL), nhờ vậy chống được SQL injection.
  */
 export class PostgresAccessStore implements AccessStore {
+  /** Tra key theo lô: mọi request tới cùng lúc dùng chung một câu, mà vẫn thấy key vừa bị thu hồi. */
+  private readonly keyLookups = createPostgresBatcher(
+    (hashes: Buffer[]): Promise<(ActiveApiKey | null)[]> =>
+      this.findActiveKeys(hashes),
+  );
+
   /** `pool` là nhóm kết nối tới Postgres, do tiến trình trong `apps` tạo rồi truyền vào. */
   constructor(private readonly pool: pg.Pool) {}
 
@@ -76,25 +83,37 @@ export class PostgresAccessStore implements AccessStore {
   }
 
   /** Tìm key còn hiệu lực theo hash. Không có dòng nào khớp thì trả về null. */
-  async findActiveKeyByHash(hash: Buffer): Promise<ActiveApiKey | null> {
+  findActiveKeyByHash(hash: Buffer): Promise<ActiveApiKey | null> {
+    return this.keyLookups.call(hash);
+  }
+
+  /** Tra nhiều hash bằng một câu; kết quả đúng thứ tự của `hashes`. */
+  private async findActiveKeys(
+    hashes: Buffer[],
+  ): Promise<(ActiveApiKey | null)[]> {
     // key_hash có ràng buộc UNIQUE nên đã có chỉ mục: tra theo hash chỉ chạm một dòng.
     // `revoked_at IS NULL` loại key đã thu hồi (NULL nghĩa là chưa bị thu hồi).
     const { rows } = await this.pool.query<{
+      key_hash: Buffer;
       id: string;
       app_id: string;
       prefix: string;
     }>(
-      `SELECT id, app_id, prefix FROM api_keys
-       WHERE key_hash = $1 AND revoked_at IS NULL`,
-      [hash],
+      `SELECT key_hash, id, app_id, prefix FROM api_keys
+       WHERE key_hash = ANY($1::bytea[]) AND revoked_at IS NULL`,
+      [hashes],
     );
-    const row = rows[0];
-    if (!row) return null;
     // Database lưu UUID; đổi sang TypeID trước khi đưa lên tầng trên (DAT-03).
-    return {
-      keyId: idFromUuid('apiKey', row.id),
-      appId: idFromUuid('app', row.app_id),
-      prefix: row.prefix,
-    };
+    const found = new Map(
+      rows.map((row) => [
+        row.key_hash.toString('hex'),
+        {
+          keyId: idFromUuid('apiKey', row.id),
+          appId: idFromUuid('app', row.app_id),
+          prefix: row.prefix,
+        },
+      ]),
+    );
+    return hashes.map((hash) => found.get(hash.toString('hex')) ?? null);
   }
 }
