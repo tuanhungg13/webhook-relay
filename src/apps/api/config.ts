@@ -10,6 +10,7 @@ import {
   positiveInt,
   refineInsecureHttp,
 } from '../../platform/config.js';
+import { APP_SHARE } from './http/request-gate.js';
 
 /**
  * Đọc địa chỉ lắng nghe dạng ":8080" hoặc "127.0.0.1:8080" ra `{ host, port }`.
@@ -41,23 +42,38 @@ const API_DEFAULT_POOL_SIZE = 10;
 /** Mặc định của `MAX_BODY_BYTES`: 256 KiB. */
 const DEFAULT_MAX_BODY_BYTES = 262_144;
 
+/** Mặc định của `MAX_IN_FLIGHT_BODY_BYTES`: 16 MiB, tức khoảng 2.000 request nhỏ hoặc 64 request lớn nhất. */
+const DEFAULT_MAX_IN_FLIGHT_BODY_BYTES = 16 * 1024 * 1024;
 /** Mặc định của `ENDPOINTS_PER_CUSTOMER_MAX` (API-30). */
 const DEFAULT_ENDPOINTS_PER_CUSTOMER_MAX = 20;
 
 /**
  * Cấu hình của tiến trình `api`: môi trường chạy, địa chỉ lắng nghe (mặc định :8080), giới hạn
  * body, Postgres và các giới hạn của endpoint; kèm luật SEC-05.
+ *
+ * Phần của một App trong `MAX_IN_FLIGHT_BODY_BYTES` phải chứa nổi request lớn nhất, không thì request đó luôn
+ * bị `429` dù hệ thống đang rảnh.
  */
 const apiSchema = refineInsecureHttp(
   commonSchema.extend({
     ...insecureHttpFields,
     API_ADDR: listenAddress.default(parseListenAddress(':8080')),
     MAX_BODY_BYTES: positiveInt(DEFAULT_MAX_BODY_BYTES),
+    MAX_IN_FLIGHT_BODY_BYTES: positiveInt(DEFAULT_MAX_IN_FLIGHT_BODY_BYTES),
     ENDPOINTS_PER_CUSTOMER_MAX: positiveInt(DEFAULT_ENDPOINTS_PER_CUSTOMER_MAX),
     SECRET_ROTATION_GRACE: duration.default(parseDurationMs('24h')),
     IDEMPOTENCY_TTL: duration.default(parseDurationMs('24h')),
     ...databaseFields(API_DEFAULT_POOL_SIZE),
   }),
+).refine(
+  (config) =>
+    !(config.MAX_IN_FLIGHT_BODY_BYTES * APP_SHARE < config.MAX_BODY_BYTES),
+  {
+    path: ['MAX_IN_FLIGHT_BODY_BYTES'],
+    message: 'must be at least twice MAX_BODY_BYTES',
+    // Chạy cả khi biến khác đã sai, để báo mọi lỗi một lần (DEP-10).
+    when: () => true,
+  },
 );
 
 /** Cấu hình của tiến trình `api` sau khi đọc: thời lượng đã đổi ra mili giây. */

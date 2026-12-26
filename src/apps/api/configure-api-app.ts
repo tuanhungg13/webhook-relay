@@ -2,12 +2,13 @@ import type { Server } from 'node:http';
 import type { INestApplication, NestApplicationOptions } from '@nestjs/common';
 import type { Logger } from '../../platform/logger.js';
 import { ApiExceptionFilter } from './http/api-exception.filter.js';
-import { jsonBodyMiddleware } from './http/json-body.js';
+import { JsonBodyInterceptor } from './http/json-body.js';
+import { RequestGate, requestGateMiddleware } from './http/request-gate.js';
 import { requestIdMiddleware } from './http/request-id.js';
 
 /**
  * Tùy chọn khi tạo app Nest: tắt body-parser mặc định (nó không dừng đọc khi body vượt
- * giới hạn, D-16) để `jsonBodyMiddleware` tự đọc body.
+ * giới hạn, D-16) để `JsonBodyInterceptor` tự đọc body.
  */
 export const API_APP_OPTIONS: NestApplicationOptions = { bodyParser: false };
 
@@ -19,17 +20,26 @@ const REQUEST_TIMEOUT_MS = 10_000;
  */
 const TIMEOUT_CHECK_INTERVAL_MS = 1_000;
 
+/** Tùy chọn của `configureApiApp`. */
+export interface ApiHttpOptions {
+  logger: Logger;
+  maxBodyBytes: number;
+  maxInFlightBodyBytes: number;
+  /** Chỉ để test rút ngắn thời hạn nhận request. */
+  requestTimeoutMs?: number;
+}
+
 /**
- * Gắn phần HTTP chung vào app `api`: mã request, đọc body có giới hạn, filter lỗi toàn cục, thời
- * hạn nhận request (quá hạn thì Node tự trả `408` và đóng kết nối).
+ * Gắn phần HTTP chung vào app `api`: mã request, cổng chịu tải, đọc body có giới hạn, filter lỗi toàn cục,
+ * thời hạn nhận request (quá hạn thì Node tự trả `408` và đóng kết nối).
  *
- * `main` và test cùng gọi hàm này để hai bên không lệch nhau. Thứ tự gắn là thứ tự chạy:
- * mã request trước để mọi phản hồi, kể cả lỗi, đều có `X-Request-Id`.
+ * `main` và test cùng gọi hàm này để hai bên không lệch nhau. Một request đi qua theo thứ tự: mã request (để
+ * mọi phản hồi, kể cả lỗi, đều có `X-Request-Id`) → cổng chịu tải → kiểm key → đọc body → handler.
  * Filter đăng ký bằng `useGlobalFilters` vì đường này bắt được cả lỗi từ middleware.
  */
 export function configureApiApp(
   app: INestApplication,
-  options: { logger: Logger; maxBodyBytes: number; requestTimeoutMs?: number },
+  options: ApiHttpOptions,
 ): void {
   const requestTimeout = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
   // Nest tự tạo server và không cho truyền tùy chọn, nên đặt sau. Phải trước `listen`: Node đọc
@@ -42,6 +52,13 @@ export function configureApiApp(
   });
 
   app.use(requestIdMiddleware);
-  app.use(jsonBodyMiddleware(options.maxBodyBytes));
+  const gate = new RequestGate({
+    budgetBytes: options.maxInFlightBodyBytes,
+    maxBodyBytes: options.maxBodyBytes,
+  });
+  app.use(requestGateMiddleware(gate));
+  app.useGlobalInterceptors(
+    new JsonBodyInterceptor(gate, options.maxBodyBytes),
+  );
   app.useGlobalFilters(new ApiExceptionFilter(options.logger));
 }

@@ -24,6 +24,11 @@ export function attachAuthenticatedApp(
   (request as RequestWithApp)[AUTHENTICATED_APP] = app;
 }
 
+/** App đã xác thực của request, null nếu route không cần key. */
+export function authenticatedAppOf(request: object): AuthenticatedApp | null {
+  return (request as RequestWithApp)[AUTHENTICATED_APP] ?? null;
+}
+
 /**
  * Decorator tham số lấy app đã xác thực: `handler(@CurrentApp() app: AuthenticatedApp)`.
  * Route không qua guard thì không có app: đó là lỗi lập trình nên ném `Error` (thành 500)
@@ -31,8 +36,7 @@ export function attachAuthenticatedApp(
  */
 export const CurrentApp = createParamDecorator(
   (_data: unknown, context: ExecutionContext): AuthenticatedApp => {
-    const request = context.switchToHttp().getRequest<RequestWithApp>();
-    const app = request[AUTHENTICATED_APP];
+    const app = authenticatedAppOf(context.switchToHttp().getRequest());
     if (!app)
       throw new Error('@CurrentApp() used on a route without ApiKeyGuard');
     return app;

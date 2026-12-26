@@ -58,6 +58,17 @@ export const ingestEventBody = z.object({
   idempotency_key: idempotencyKey.optional(),
 });
 
+/** Số sự kiện tối đa trong một request `POST /v1/events/batch`. */
+const MAX_BATCH_EVENTS = 100;
+
+/**
+ * Body của `POST /v1/events/batch`. Từng sự kiện được kiểm riêng bằng `ingestEventBody`, nên ở đây chỉ đòi
+ * một mảng có độ dài hợp lệ: một sự kiện sai không làm hỏng cả lô.
+ */
+export const ingestBatchBody = z.object({
+  events: z.array(z.unknown()).min(1).max(MAX_BATCH_EVENTS),
+});
+
 /** Query của `GET /v1/events`: phân trang, `customer_id` bắt buộc, lọc `type` tùy chọn. */
 export const listEventsQuery = z.object({
   ...paginationQuery,
