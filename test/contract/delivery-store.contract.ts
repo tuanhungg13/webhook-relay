@@ -403,6 +403,33 @@ export function describeDeliveryStoreContract(
       expect(step).toHaveBeenCalledTimes(1);
     });
 
+    it('results written together keep their own outcome: stale token, failing step, success', async () => {
+      const reclaimed = await h.addDelivery();
+      const stale = await claimOne();
+      const fresh = await claimOne(at(LEASE_MS + 1));
+      await h.addDelivery();
+      await h.addDelivery();
+      const [broken, healthy] = await claim(at(LEASE_MS + 1));
+
+      // Lô lỗi được chia đôi chạy lại, nên hai người giữ cùng một delivery phải đứng cùng nửa.
+      const results = await Promise.allSettled([
+        recordWith(stale, noStep),
+        recordWith(fresh, noStep),
+        recordWith(broken!, () => Promise.reject(new Error('step failed'))),
+        recordWith(healthy!, noStep),
+      ]);
+
+      expect(
+        results.map((r) =>
+          r.status === 'fulfilled' ? r.value : (r.reason as Error).message,
+        ),
+      ).toEqual(['lease_lost', 'done', 'step failed', 'done']);
+      expect(await h.readAttempts(reclaimed)).toHaveLength(1);
+      expect(await h.readAttempts(broken!.id)).toEqual([]);
+      expect((await h.readDelivery(broken!.id)).status).toBe('in_flight');
+      expect(await h.readAttempts(healthy!.id)).toHaveLength(1);
+    });
+
     it('a failing onRecorded cancels the attempt and keeps the lease', async () => {
       const id = await h.addDelivery();
       const c = await claimOne();

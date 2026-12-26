@@ -134,6 +134,52 @@ export function describeEndpointContracts(
       expect(await firstFailureAt(untouched)).toBeNull();
     });
 
+    it('MC3b: outcomes reported together in one transaction count in order, as if reported one by one', async () => {
+      const [wasFailing, recovered, relapsed, failing] = await Promise.all([
+        add(),
+        add(),
+        add(),
+        add(),
+      ]);
+      const time = (second: number) => new Date(at.getTime() + second * 1_000);
+      /** Báo `[endpoint, thành công?, giây thứ mấy]` cùng lúc trong một transaction. */
+      const reportAll = (outcomes: [Id<'endpoint'>, boolean, number][]) =>
+        h.inTransaction(async (tx) => {
+          await Promise.all(
+            outcomes.map(([id, succeeded, second]) =>
+              h.contracts.recordOutcome(
+                id,
+                { succeeded, at: time(second) },
+                tx,
+              ),
+            ),
+          );
+        });
+
+      await reportAll([
+        [wasFailing, false, 1],
+        [recovered, false, 1],
+        [relapsed, false, 1],
+      ]);
+      await reportAll([
+        [wasFailing, false, 2],
+        [recovered, false, 3],
+        [recovered, true, 4],
+        [relapsed, true, 5],
+        [relapsed, false, 6],
+        [relapsed, false, 7],
+        [failing, false, 8],
+        [failing, false, 9],
+      ]);
+
+      const failedAt = await Promise.all(
+        [wasFailing, recovered, relapsed, failing].map(
+          async (id) => (await h.store.findById(appId, id))?.firstFailureAt,
+        ),
+      );
+      expect(failedAt).toEqual([time(1), null, time(6), time(8)]);
+    });
+
     it('MC4: endpointBelongsToApp is true only for the owning app, soft-deleted endpoints included (API-04)', async () => {
       const id = await add();
       expect(await h.contracts.endpointBelongsToApp(appId, id)).toBe(true);

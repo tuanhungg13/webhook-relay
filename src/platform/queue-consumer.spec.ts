@@ -269,8 +269,11 @@ describe('QueueConsumer', () => {
     await until(() => handled.length === 2);
     expect(handled).toEqual(['old', 'new']);
     const before = source.reclaims;
+    const startedAt = performance.now();
     await sleep(100);
+    // Máy bận thì `sleep` ngủ lâu hơn, nên số lượt phải tính theo thời gian đã trôi qua thật.
+    const intervals = (performance.now() - startedAt) / 40;
     expect(source.reclaims - before).toBeGreaterThanOrEqual(1);
-    expect(source.reclaims - before).toBeLessThanOrEqual(3);
+    expect(source.reclaims - before).toBeLessThanOrEqual(intervals + 1);
   });
 });

@@ -26,6 +26,8 @@ const UNAVAILABLE_MESSAGE_PREFIXES = [
   'Connection terminated',
   'timeout exceeded when trying to connect',
   'Client has encountered a connection error',
+  // `query_timeout` phía client: Postgres treo tới mức không kịp tự hủy câu lệnh.
+  'Query read timeout',
 ];
 
 /**

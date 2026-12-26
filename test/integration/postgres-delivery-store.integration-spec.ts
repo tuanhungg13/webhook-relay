@@ -10,6 +10,8 @@ import { systemClock } from '../../src/platform/clock.js';
 import { createLogger } from '../../src/platform/logger.js';
 import {
   at,
+  httpAttempt,
+  RETRY_IN_5S,
   type DeliverySeed,
   type DeliveryView,
   describeDeliveryStoreContract,
@@ -19,6 +21,7 @@ import {
 } from '../contract/delivery-store.contract.js';
 import { buildEndpoint } from '../contract/endpoint-store.contract.js';
 import { createTestDatabase } from './postgres-test-db.js';
+import { captureQueries, plannedIndexes } from './query-plan.js';
 
 /** Số lời gọi `claimDue` song song trong ca tranh chấp, như thực nghiệm khi lập kế hoạch. */
 const CONCURRENT_CLAIMS = 20;
@@ -214,5 +217,73 @@ describe('PostgresDeliveryStore under concurrency', () => {
     expect(rows.map((row) => idFromUuid('delivery', row.id)).sort()).toEqual(
       [first!.id, second!.id].sort(),
     );
+  });
+});
+
+// Bẫy đã đo: lúc không có gì đang gửi, thống kê nói chỉ mục `deliveries_in_flight_lease` gần như rỗng, nên
+// Postgres dùng nó thay cho khóa chính và phải dò MỌI delivery đang gửi cho mỗi lần ghi kết quả.
+describe('PostgresDeliveryStore query plans', () => {
+  it('writes results through the primary key, even when the statistics say nothing is in flight', async () => {
+    await resetDatabase();
+    const id = await addDelivery();
+    await pool.query(
+      `INSERT INTO events (id, app_id, customer_id, type, payload, created_at)
+       SELECT gen_random_uuid(), app_id, 'cus_1', 'order.created', '{}', created_at
+       FROM events, generate_series(1, 500)`,
+    );
+    await pool.query(
+      `INSERT INTO deliveries (id, event_id, endpoint_id, status, attempt_count, next_attempt_at,
+         gate_blocked_count, created_at, updated_at)
+       SELECT gen_random_uuid(), e.id, d.endpoint_id, 'succeeded', 1, $1, 0, $1, $1
+       FROM events e, deliveries d ON CONFLICT DO NOTHING`,
+      [NOW],
+    );
+    // Mọi delivery từng đang gửi rồi xong hết, dọn bảng lúc đó, rồi một đợt mới ập tới.
+    const sendAll = () =>
+      pool.query(
+        `UPDATE deliveries SET status = 'in_flight', lease_until = $1, lease_token = gen_random_uuid()`,
+        [at(LEASE_MS)],
+      );
+    await sendAll();
+    await pool.query(
+      `UPDATE deliveries SET status = 'succeeded', lease_until = NULL, lease_token = NULL`,
+    );
+    await pool.query('VACUUM (ANALYZE) deliveries');
+    await sendAll();
+    const claim = {
+      id,
+      eventId: newId('event', NOW.getTime()),
+      endpointId: newId('endpoint', NOW.getTime()),
+      leaseToken: randomUUID(),
+      previousAttempts: 0,
+    };
+
+    const queries = await captureQueries(async (recorder) => {
+      const store = new PostgresDeliveryStore(recorder);
+      await store.failForEndpoint(claim, {
+        reason: 'endpoint_deleted',
+        now: NOW,
+      });
+      await store.recordAttempt(
+        claim,
+        {
+          attempt: httpAttempt(503),
+          decision: RETRY_IN_5S,
+          lastError: 'http 503',
+          now: NOW,
+        },
+        noStep,
+      );
+    });
+
+    const updates = queries.filter(({ text }) =>
+      text.includes('UPDATE deliveries'),
+    );
+    expect(updates).toHaveLength(2);
+    for (const update of updates) {
+      const indexes = await plannedIndexes(pool, update);
+      expect(indexes).toContain('deliveries_pkey');
+      expect(indexes).not.toContain('deliveries_in_flight_lease');
+    }
   });
 });

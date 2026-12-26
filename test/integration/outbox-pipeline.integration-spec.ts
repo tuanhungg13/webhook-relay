@@ -29,7 +29,7 @@ import { buildEndpoint } from '../contract/endpoint-store.contract.js';
 import { buildEvent } from '../contract/event-store.contract.js';
 import { createFanOut } from '../support/fan-out.js';
 import { createTestDatabase } from './postgres-test-db.js';
-import { captureQuery, plannedIndexes } from './query-plan.js';
+import { captureQueries, plannedIndexes } from './query-plan.js';
 import {
   createFreezableProxy,
   createTestRedis,
@@ -264,7 +264,7 @@ describe('dispatcher', () => {
     await pool.query('VACUUM (ANALYZE) events');
     await pool.query('UPDATE events SET dispatched_at = NULL');
 
-    const query = await captureQuery((client) =>
+    const [query] = await captureQueries((client) =>
       new PostgresEventContracts(pool).markDispatched(
         id!,
         new Date(),
@@ -272,7 +272,7 @@ describe('dispatcher', () => {
       ),
     );
 
-    expect(await plannedIndexes(pool, query)).toEqual(['events_pkey']);
+    expect(await plannedIndexes(pool, query!)).toEqual(['events_pkey']);
   });
 });
 

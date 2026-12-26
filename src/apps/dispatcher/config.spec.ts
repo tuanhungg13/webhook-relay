@@ -9,6 +9,7 @@ describe('loadDispatcherConfig', () => {
       }),
     ).toMatchObject({
       DB_POOL_SIZE: 5,
+      DISPATCHER_CONCURRENCY: 500,
       XAUTOCLAIM_INTERVAL: 30_000,
       CLAIM_MIN_IDLE: 60_000,
       MAX_DELIVERY_COUNT: 5,

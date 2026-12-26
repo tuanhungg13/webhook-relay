@@ -1,6 +1,6 @@
 # adapters — hạ tầng nhiều module cùng dùng
 
-- `postgres/` — pool, transaction, phân loại lỗi, migration, ảnh chụp schema.
+- `postgres/` — pool, transaction, gom lô câu SQL (`batching.ts`, D-32), phân loại lỗi, migration, ảnh chụp schema.
 - `redis/` — kết nối (hạn chờ, tự nối lại), đẩy và đọc tin của Redis Stream. Tên hàng đợi nằm ở module sở hữu nó.
 - `dns/` — phân giải tên miền (`api` dùng khi đăng ký endpoint, `worker` dùng khi gửi).
 

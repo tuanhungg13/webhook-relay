@@ -112,6 +112,29 @@ describe('SafeHttpSender', () => {
     expect(server.received[0]!.headers['webhook-id']).toBe('msg_1');
   });
 
+  it('reuses its connections when a burst goes to one receiver', async () => {
+    const receiver = http.createServer();
+    let connections = 0;
+    receiver.on('connection', () => connections++);
+    const server = await listen((res) => res.end('ok'), receiver);
+    closers.push(server.close);
+    const { sender } = makeSender();
+    const burst = () =>
+      Promise.all(
+        Array.from({ length: 60 }, () =>
+          sender.send(request(`http://hook.example:${server.port}/hook`)),
+        ),
+      );
+
+    await burst();
+    const opened = connections;
+    await burst();
+    await burst();
+
+    expect(server.received).toHaveLength(180);
+    expect(connections).toBe(opened);
+  });
+
   it('blocks an internal IP literal without any connection (U11, I2)', async () => {
     const server = await serve((res) => res.end());
     const resolver = new FakeHostResolver();

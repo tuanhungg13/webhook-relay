@@ -1,5 +1,8 @@
 import type pg from 'pg';
-import type { Transaction } from '../../platform/transaction.js';
+import type {
+  Transaction,
+  TransactionStep,
+} from '../../platform/transaction.js';
 
 /**
  * Chạy `work` trong một transaction trên một kết nối riêng: `BEGIN`, rồi `COMMIT` nếu `work`
@@ -31,6 +34,21 @@ export async function withTransaction<T>(
   } finally {
     client.release(brokenConnection);
   }
+}
+
+/**
+ * Chạy nhiều bước cùng lúc trên `tx`; có bước lỗi thì ném lỗi đầu tiên, để transaction bị hủy.
+ *
+ * Phải chờ MỌI bước dừng hẳn rồi mới ném. Ném ngay khi có một bước lỗi thì transaction bị đóng trong lúc bước
+ * khác còn chạy, và câu lệnh sau đó của nó sẽ rơi ra ngoài transaction, trên kết nối đã trả về pool.
+ */
+export async function runSteps(
+  steps: readonly TransactionStep[],
+  tx: Transaction,
+): Promise<void> {
+  const results = await Promise.allSettled(steps.map((step) => step(tx)));
+  const failed = results.find((result) => result.status === 'rejected');
+  if (failed) throw failed.reason;
 }
 
 /** Gói kết nối đang mở transaction thành `Transaction` mờ, để đưa cho module khác. */
