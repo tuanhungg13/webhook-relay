@@ -29,6 +29,8 @@ export async function captureQueries(
     },
     connect: () => Promise.resolve(recorder),
     release: () => undefined,
+    on: () => recorder,
+    off: () => recorder,
   };
   await run(recorder as unknown as pg.Pool & pg.PoolClient);
   return sent;
