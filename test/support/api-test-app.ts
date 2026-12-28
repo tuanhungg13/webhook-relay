@@ -16,6 +16,7 @@ import {
 } from '../../src/apps/api/api.module.js';
 import {
   API_APP_OPTIONS,
+  type ApiHttpOptions,
   configureApiApp,
 } from '../../src/apps/api/configure-api-app.js';
 import { Public } from '../../src/apps/api/http/public.js';
@@ -26,6 +27,8 @@ import {
 
 /** Giới hạn body dùng trong test: nhỏ để test vượt giới hạn chạy nhanh. */
 export const TEST_MAX_BODY_BYTES = 1024;
+/** Ngân sách body mặc định trong test: như chạy thật, rộng đủ để không ca nào khác bị chặn. */
+const TEST_MAX_IN_FLIGHT_BODY_BYTES = 16 * 1024 * 1024;
 
 /** Route chỉ có trong test: `/v1/whoami` cần key; `/echo` và `/boom` công khai. */
 @Controller()
@@ -33,6 +36,12 @@ class TestRoutesController {
   @Get('v1/whoami')
   /** Trả lại app đã xác thực để test kiểm `@CurrentApp()`. */
   whoami(@CurrentApp() app: AuthenticatedApp): AuthenticatedApp {
+    return app;
+  }
+
+  @Post('v1/whoami')
+  /** Như `GET /v1/whoami` nhưng có body, để test thứ tự kiểm key và đọc body. */
+  whoamiWithBody(@CurrentApp() app: AuthenticatedApp): AuthenticatedApp {
     return app;
   }
 
@@ -91,12 +100,14 @@ export const TEST_INGESTION_CONFIG: IngestionConfig = {
 
 /**
  * Dựng app `api` giống `main` (cùng `configureApiApp`) cùng vài route chỉ dùng cho test.
- * `pool` do bên gọi tạo và đóng; `requestTimeoutMs` chỉ để test rút ngắn thời hạn nhận request.
+ * `pool` do bên gọi tạo và đóng; `options` để test rút ngắn thời hạn nhận request hay thu hẹp cổng chịu tải.
  */
 export async function createApiTestApp(
   pool: pg.Pool,
   logger: Logger,
-  options: { requestTimeoutMs?: number } = {},
+  options: Partial<
+    Pick<ApiHttpOptions, 'requestTimeoutMs' | 'maxInFlightBodyBytes'>
+  > = {},
 ): Promise<INestApplication> {
   const moduleRef = await Test.createTestingModule({
     imports: [
@@ -118,6 +129,7 @@ export async function createApiTestApp(
   configureApiApp(app, {
     logger,
     maxBodyBytes: TEST_MAX_BODY_BYTES,
+    maxInFlightBodyBytes: TEST_MAX_IN_FLIGHT_BODY_BYTES,
     ...options,
   });
   await app.init();

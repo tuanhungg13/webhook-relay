@@ -33,6 +33,7 @@ pnpm acceptance    # gửi 1.000 sự kiện, đối chiếu hai bên, in PASS h
 | `DB_STATEMENT_TIMEOUT` | `5s` | Postgres hủy câu lệnh chạy quá lâu (NODE-02); migration chạy lâu cần đặt lớn hơn |
 | `DB_IDLE_TX_TIMEOUT` | `30s` | Postgres hủy transaction bỏ dở |
 | `MAX_BODY_BYTES` | `262144` | Giới hạn body của `api` (chỉ `api`) |
+| `MAX_IN_FLIGHT_BODY_BYTES` | `16777216` | Tổng body `api` xử lý cùng lúc; quá thì trả `429` kèm `Retry-After`. Mỗi App dùng tối đa một nửa |
 | `APP_ENV` | bắt buộc với `api`: `development` / `test` / `production` | Môi trường chạy; `production` cấm `ALLOW_INSECURE_HTTP` (SEC-05) |
 | `ALLOW_INSECURE_HTTP` | `false` | `true` cho phép URL endpoint dùng `http` và cổng 80 (chỉ dev/test; bật thì log `warn` lúc khởi động) |
 | `ENDPOINTS_PER_CUSTOMER_MAX` | `20` | Số endpoint tối đa mỗi customer (API-30) |

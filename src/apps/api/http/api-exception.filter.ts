@@ -8,6 +8,7 @@ import type { Request, Response } from 'express';
 import { isDatabaseUnavailable } from '../../../adapters/postgres/errors.js';
 import { ApiError } from '../../../platform/http/api-error.js';
 import type { Logger } from '../../../platform/logger.js';
+import { RETRY_AFTER_SECONDS } from './request-gate.js';
 import { REQUEST_ID_HEADER } from './request-id.js';
 
 /** Dạng JSON của mọi lỗi trả về cho App (spec 05). */
@@ -43,6 +44,8 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const { status, body } = this.toEnvelope(exception, request, response);
     // Vượt giới hạn body: server đã ngừng đọc, đóng kết nối để client không gửi tiếp (ING-01).
     if (status === 413) response.setHeader('Connection', 'close');
+    // Quá tải: bảo App nghỉ một chút rồi hãy gửi lại (BP-04).
+    if (status === 429) response.setHeader('Retry-After', RETRY_AFTER_SECONDS);
     response.status(status).json(body);
   }
 

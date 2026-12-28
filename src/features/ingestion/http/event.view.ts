@@ -8,6 +8,14 @@ export interface IngestedEventView {
   created_at: string;
 }
 
+/** Kết quả của một sự kiện trong lô: đã nhận (mới hoặc trùng khóa), hoặc lỗi của riêng nó. */
+export type BatchItemView =
+  | ({ status: 'created' | 'duplicate' } & IngestedEventView)
+  | {
+      status: 'error';
+      error: { code: string; message: string; details?: unknown };
+    };
+
 /** Sự kiện trong danh sách: không kèm payload cho nhẹ (spec 05). */
 export interface EventSummaryView {
   id: string;

@@ -25,10 +25,18 @@ import {
   validationFailed,
 } from '../../../platform/http/validate.js';
 import type { GetEvent } from '../use-cases/get-event.use-case.js';
-import type { IngestEvent } from '../use-cases/ingest-event.use-case.js';
+import type {
+  IngestEvent,
+  IngestEventResult,
+} from '../use-cases/ingest-event.use-case.js';
 import type { ListEvents } from '../use-cases/list-events.use-case.js';
-import { ingestEventBody, listEventsQuery } from './event.schemas.js';
 import {
+  ingestBatchBody,
+  ingestEventBody,
+  listEventsQuery,
+} from './event.schemas.js';
+import {
+  type BatchItemView,
   type EventDetailView,
   type EventSummaryView,
   type IngestedEventView,
@@ -49,6 +57,12 @@ export const INGESTION_USE_CASES = Symbol('IngestionUseCases');
 
 /** Mã HTTP khi sự kiện trùng khóa idempotency và cùng nội dung: App coi như đã nhận (spec 05). */
 const HTTP_OK = 200;
+
+/** Kết quả nhận thành công một sự kiện: mới, hoặc trùng khóa cùng nội dung. */
+type AcceptedEvent = Extract<
+  IngestEventResult,
+  { status: 'created' | 'duplicate' }
+>;
 
 /** Phản hồi của `GET /v1/events`: một trang và cursor trang sau (null khi hết, API-10). */
 interface EventListView {
@@ -80,6 +94,49 @@ export class EventsController {
     @Body() body: unknown,
     @Res({ passthrough: true }) response: Response,
   ): Promise<IngestedEventView> {
+    const accepted = await this.accept(app, body);
+    if (accepted.status === 'duplicate') response.status(HTTP_OK);
+    return toIngestedEventView(accepted);
+  }
+
+  /**
+   * Gửi nhiều sự kiện một lần: `202` kèm kết quả của TỪNG sự kiện, đúng thứ tự đã gửi. Sự kiện sai chỉ làm
+   * hỏng chính nó. Lỗi của hệ thống (vd database chết) thì cả request lỗi; App gửi lại cả lô là an toàn nếu
+   * mỗi sự kiện có `idempotency_key`.
+   */
+  @Post('batch')
+  @HttpCode(202)
+  async ingestBatch(
+    @CurrentApp() app: AuthenticatedApp,
+    @Body() body: unknown,
+  ): Promise<{ data: BatchItemView[] }> {
+    const { events } = parseWith(ingestBatchBody, body);
+    const data = await Promise.all(
+      events.map((event) => this.acceptInBatch(app, event)),
+    );
+    return { data };
+  }
+
+  /** Nhận một sự kiện của lô; lỗi do chính nó thì trả về dạng dữ liệu, lỗi khác thì ném tiếp. */
+  private async acceptInBatch(
+    app: AuthenticatedApp,
+    event: unknown,
+  ): Promise<BatchItemView> {
+    try {
+      const accepted = await this.accept(app, event);
+      return { status: accepted.status, ...toIngestedEventView(accepted) };
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      const { code, message, details } = error;
+      return { status: 'error', error: { code, message, details } };
+    }
+  }
+
+  /** Kiểm và nhận một sự kiện; `body` sai hay trùng khóa khác nội dung thì ném `ApiError` tương ứng. */
+  private async accept(
+    app: AuthenticatedApp,
+    body: unknown,
+  ): Promise<AcceptedEvent> {
     const input = parseWith(ingestEventBody, body);
     const result = await this.useCases.ingest.execute({
       appId: app.appId,
@@ -90,10 +147,8 @@ export class EventsController {
     });
     switch (result.status) {
       case 'created':
-        return toIngestedEventView(result);
       case 'duplicate':
-        response.status(HTTP_OK);
-        return toIngestedEventView(result);
+        return result;
       case 'invalid_payload':
         throw validationFailed([
           { field: result.issue.path, message: result.issue.message },

@@ -37,6 +37,7 @@ describe('loadApiConfig', () => {
       SHUTDOWN_TIMEOUT: 25_000,
       API_ADDR: { host: '0.0.0.0', port: 8080 },
       MAX_BODY_BYTES: 262_144,
+      MAX_IN_FLIGHT_BODY_BYTES: 16_777_216,
       DATABASE_URL,
       DB_POOL_SIZE: 10,
       DB_STATEMENT_TIMEOUT: 5_000,
@@ -94,6 +95,17 @@ describe('loadApiConfig', () => {
       loadApiConfig({ DATABASE_URL, APP_ENV: 'production', SSRF_ALLOWLIST: '' })
         .SSRF_ALLOWLIST,
     ).toBe('');
+  });
+
+  it('refuses a budget in which the largest allowed body never fits (BP-04)', () => {
+    const load = (budget: string) => () =>
+      loadApiConfig({
+        DATABASE_URL,
+        APP_ENV,
+        MAX_IN_FLIGHT_BODY_BYTES: budget,
+      });
+    expect(load('524287')).toThrow(/MAX_IN_FLIGHT_BODY_BYTES/);
+    expect(load('524288')).not.toThrow();
   });
 
   it('lists every invalid variable at once', () => {

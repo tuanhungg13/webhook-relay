@@ -49,7 +49,9 @@ export interface EndpointApi {
  * Dựng app `api` trên một database Postgres riêng cho suite gọi hàm này (đặt trong `describe`),
  * kèm hai app có key. Tự đăng ký `beforeAll`/`afterAll` để mở và dọn mọi tài nguyên.
  */
-export function useEndpointApi(): EndpointApi {
+export function useEndpointApi(
+  options: Parameters<typeof createApiTestApp>[2] = {},
+): EndpointApi {
   let db: Awaited<ReturnType<typeof createTestDatabase>>;
   let pool: pg.Pool;
   let app: INestApplication;
@@ -97,7 +99,7 @@ export function useEndpointApi(): EndpointApi {
     await runMigrations(pool, createLogger({ mode: 'test', level: 'silent' }));
     api.keyA = await appWithKey();
     api.keyB = await appWithKey();
-    app = await createApiTestApp(pool, api.log.logger);
+    app = await createApiTestApp(pool, api.log.logger, options);
   });
 
   afterAll(async () => {
