@@ -1,6 +1,10 @@
 import type { AddressInfo } from 'node:net';
 import { Webhook } from 'standardwebhooks';
-import { createMockReceiver, type ReceiverStats } from './mock-receiver.js';
+import {
+  createMockReceiver,
+  type ReceiverProgress,
+  type ReceiverStats,
+} from './mock-receiver.js';
 
 /** Hai secret hợp lệ khác nhau (32 byte), dựng cố định để test dễ đọc. */
 const SECRET_A = `whsec_${Buffer.alloc(32, 1).toString('base64')}`;
@@ -140,5 +144,20 @@ describe('mock receiver', () => {
   it('M7: a signed webhook to an unknown path → 404', async () => {
     await register('/nope', SECRET_A);
     expect(await send('/nope', { secrets: [SECRET_A] })).toBe(404);
+  });
+
+  it('M8: progress counts each webhook once, across all paths, and only verified ones', async () => {
+    await register('/ok?ep=1', SECRET_A);
+    await register('/ok?ep=2', SECRET_A);
+    await send('/ok?ep=1', { secrets: [SECRET_A] });
+    await send('/ok?ep=1', { secrets: [SECRET_A] });
+    await send('/ok?ep=2', { secrets: [SECRET_A] });
+    await send('/ok?ep=2', { secrets: [SECRET_B], id: 'evt_2' });
+
+    const response = await fetch(`${base}/_control/progress`);
+    const progress = (await response.json()) as ReceiverProgress;
+    expect(progress.received).toBe(2);
+    expect(progress.busy).toBeGreaterThanOrEqual(0);
+    expect(progress.busy).toBeLessThanOrEqual(1);
   });
 });

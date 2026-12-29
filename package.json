@@ -28,6 +28,8 @@
     "db:down": "docker compose -f deploy/compose.yaml down",
     "stack:up": "docker compose -f deploy/compose.yaml up -d --build --wait",
     "acceptance": "pnpm stack:up && docker compose -f deploy/compose.yaml run --rm --build acceptance",
+    "load": "pnpm load:down && docker compose -p webhook-relay-load -f deploy/compose.yaml -f deploy/compose.load.yaml up -d --build --wait && docker compose -p webhook-relay-load -f deploy/compose.yaml -f deploy/compose.load.yaml run --rm load",
+    "load:down": "docker compose -p webhook-relay-load -f deploy/compose.yaml -f deploy/compose.load.yaml --profile load down -v",
     "db:migrate": "nest build && node dist/apps/migrate/main.js",
     "db:schema": "vitest run --config ./vitest.config.integration.ts --update schema-snapshot",
     "admin": "node dist/apps/admin/main.js",

@@ -1,5 +1,13 @@
-import { execFileSync } from 'node:child_process';
-import type { ReceiverStats } from './mock-receiver.js';
+import type { ReceiverStats } from './mock-receiver.ts';
+import {
+  type CallApi,
+  createApp,
+  HTTP_TIMEOUT_MS,
+  mapParallel,
+  registerEndpoint,
+  requiredEnv,
+  sleep,
+} from './system-client.ts';
 
 /**
  * Bài nghiệm thu (spec 12, Checker; tiêu chí hoàn thành giai đoạn 1 ở spec 14).
@@ -8,7 +16,7 @@ import type { ReceiverStats } from './mock-receiver.js';
  * API với sổ của mock receiver. Chỉ đọc qua HTTP, không đọc thẳng database. In `PASS` hoặc `FAIL`
  * kèm từng sai lệch; có sai lệch thì thoát mã 1 để CI đỏ (CHK-01).
  *
- * Chạy bằng `pnpm acceptance`. Node chạy thẳng file này nên chỉ được `import type` từ file khác.
+ * Chạy bằng `pnpm acceptance`. Node chạy thẳng file này nên import file khác trong `tools/` phải ghi đuôi `.ts`.
  */
 
 /** Số customer; sự kiện chia đều cho họ. */
@@ -17,8 +25,6 @@ const CUSTOMERS = 10;
 const OK_ENDPOINTS_PER_CUSTOMER = 2;
 /** Customer có thêm một endpoint luôn trả 500, để kiểm lịch retry. */
 const FAILING_CUSTOMER = 0;
-/** Số request song song khi gửi sự kiện và khi đọc lại. */
-const PARALLEL = 50;
 /**
  * Tốc độ gửi sự kiện. Dồn hết một lúc thì hàng đợi dài ra và lần thử lại phải xếp hàng, nên bài kiểm
  * sẽ đo sức tải thay vì đo lịch retry. Mức này bằng khoảng một nửa sức của hai worker trên máy dev.
@@ -26,8 +32,6 @@ const PARALLEL = 50;
 const EVENTS_PER_SECOND = 200;
 /** Loại sự kiện dùng cho cả bài. */
 const EVENT_TYPE = 'order.created';
-/** Hạn chờ mỗi request HTTP: hệ thống treo thì bài kiểm phải báo lỗi chứ không treo theo (NODE-02). */
-const HTTP_TIMEOUT_MS = 10_000;
 /** Nghỉ giữa hai lần hỏi xem đã gửi xong chưa. */
 const POLL_MS = 1_000;
 /** Jitter của lịch retry: thời gian chờ thật nằm trong 0,9–1,1 lần lịch (RTY-01). */
@@ -70,22 +74,12 @@ interface Attempt {
   duration_ms: number;
 }
 
-/** Gọi API bằng key của App; mã lỗi thì ném, kèm nội dung lỗi API trả về. */
-type CallApi = <T>(method: string, path: string, body?: unknown) => Promise<T>;
-
 /** Danh sách sai lệch tìm được; rỗng là đạt. */
 const problems: string[] = [];
 
 /** Ghi một sai lệch nếu `ok` là false. */
 function check(ok: boolean, problem: string): void {
   if (!ok) problems.push(problem);
-}
-
-/** Đọc biến môi trường bắt buộc; thiếu thì ném lỗi nêu tên biến. */
-function requiredEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`${name} is required`);
-  return value;
 }
 
 /** Đổi lịch retry như `2s,4s,6s` ra mili giây; sai dạng thì ném lỗi. */
@@ -95,64 +89,6 @@ function parseDelays(text: string): number[] {
     if (!match) throw new Error(`invalid RETRY_DELAYS item "${item}"`);
     return Number(match[1]) * (match[2] === 's' ? 1_000 : 1);
   });
-}
-
-/** Chờ `ms` mili giây. */
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/** Chạy `run` cho mọi phần tử, tối đa `PARALLEL` việc cùng lúc; kết quả giữ đúng thứ tự. */
-async function mapParallel<T, R>(
-  items: readonly T[],
-  run: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = [];
-  // Mọi "người làm" dùng chung một iterator nên mỗi phần tử chỉ được lấy một lần.
-  const queue = items.entries();
-  const work = async () => {
-    for (const [index, item] of queue) results[index] = await run(item);
-  };
-  await Promise.all(Array.from({ length: PARALLEL }, work));
-  return results;
-}
-
-/** Chạy công cụ quản trị của dự án và đọc dòng JSON nó in ra. */
-function admin(...args: string[]): Record<string, string> {
-  const output = execFileSync(
-    process.execPath,
-    ['dist/apps/admin/main.js', ...args],
-    { encoding: 'utf8' },
-  );
-  return JSON.parse(output) as Record<string, string>;
-}
-
-/** Tạo App mới cùng key, nên các lượt chạy không lẫn dữ liệu của nhau. Không in key ra. */
-function createApp(apiUrl: string): { appId: string; call: CallApi } {
-  const appId = admin('app', 'create', '--name', 'Acceptance').app_id!;
-  const key = admin('key', 'issue', '--app', appId).api_key!;
-
-  const call: CallApi = async <T>(
-    method: string,
-    path: string,
-    body?: unknown,
-  ) => {
-    const response = await fetch(apiUrl + path, {
-      method,
-      headers: {
-        authorization: `Bearer ${key}`,
-        'content-type': 'application/json',
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
-    });
-    const text = await response.text();
-    if (!response.ok) {
-      throw new Error(`${method} ${path}: ${response.status} ${text}`);
-    }
-    return JSON.parse(text) as T;
-  };
-  return { appId, call };
 }
 
 /**
@@ -176,21 +112,12 @@ async function createEndpoints(
   ]).flat();
 
   return mapParallel(plans, async (plan) => {
-    const { id, secret } = await call<{ id: string; secret: string }>(
-      'POST',
-      '/v1/endpoints',
-      {
-        customer_id: `c${plan.customer}`,
-        url: receiverUrl + plan.path,
-        event_types: [EVENT_TYPE],
-      },
-    );
-    const registered = await fetch(`${receiverUrl}/_control/secrets`, {
-      method: 'PUT',
-      body: JSON.stringify({ path: plan.path, secret }),
-      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+    const id = await registerEndpoint(call, {
+      customerId: `c${plan.customer}`,
+      receiverUrl,
+      path: plan.path,
+      eventType: EVENT_TYPE,
     });
-    if (!registered.ok) throw new Error('mock receiver refused a secret');
     return { id, ...plan };
   });
 }
@@ -372,7 +299,7 @@ async function main(): Promise<void> {
   }
 
   // 1. App, endpoint, sự kiện
-  const { appId, call } = createApp(requiredEnv('API_URL'));
+  const { appId, call } = createApp(requiredEnv('API_URL'), 'Acceptance');
   const endpoints = await createEndpoints(call, receiverUrl, appId);
   const events = await sendEvents(call, eventCount, appId);
   console.log(`sent ${events.length} events to ${endpoints.length} endpoints`);

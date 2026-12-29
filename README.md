@@ -20,6 +20,20 @@ pnpm acceptance    # gửi 1.000 sự kiện, đối chiếu hai bên, in PASS h
 - Lịch retry trong Compose rút gọn còn `2s,4s,6s`; mặc định của `worker` vẫn là lịch thật (tới 10 giờ).
 - `EVENTS=10000 pnpm acceptance` để chạy nhiều hơn. Mỗi lượt tạo một app mới và để lại dữ liệu trong database local.
 
+## Đo tải
+
+```sh
+pnpm load                                      # 500, 1.000, … 5.000 sự kiện/giây, dừng ở mức đầu tiên không giữ được
+RATES=1500,1500,1500 pnpm load                 # đo một mức ba lần, để biết số dao động bao nhiêu
+ENDPOINTS=0 pnpm load                          # chỉ đo `api` nhận sự kiện, không gửi webhook
+pnpm load:down                                 # xóa bản đo tải
+```
+
+- Chạy trên một bản hệ thống riêng (`deploy/compose.load.yaml`), mỗi lần bắt đầu từ database rỗng, không đụng dữ liệu dev.
+- `KHÔNG HỢP LỆ` nghĩa là máy tạo tải hoặc mock receiver tự nghẽn, số đo không nói lên gì về hệ thống. `FAIL` là mất webhook hoặc sai chữ ký.
+- Mọi thứ chạy chung một máy, nên số chỉ dùng để **so hai bản code trên cùng máy**.
+- Trên PowerShell đặt biến trước: `$env:RATES='1500'; pnpm load`.
+
 ## Đường đi của một sự kiện
 
 `api` lưu sự kiện và một dòng outbox → `relay` chuyển sang hàng đợi Redis → `dispatcher` tạo một delivery cho mỗi endpoint khớp → `worker` ký, gửi, hẹn gửi lại. `reconciler` tìm việc bị lạc (vd Redis mất dữ liệu) và đẩy lại. Postgres luôn là bản đúng; mất Redis chỉ làm chậm chứ không mất việc.
@@ -50,6 +64,7 @@ pnpm acceptance    # gửi 1.000 sự kiện, đối chiếu hai bên, in PASS h
 | `APP_ENV=development DATABASE_URL=postgres://whr:whr@localhost:5432/whr pnpm start:dev` | Chạy tiến trình `api` ở chế độ watch (cần Postgres) |
 | `pnpm build` · `APP_ENV=… DATABASE_URL=… pnpm start:prod` | Build và chạy bản build |
 | `pnpm stack:up` · `pnpm acceptance` | Bật cả hệ thống bằng Docker · bật rồi chạy bài nghiệm thu |
+| `pnpm load` · `pnpm load:down` | Dựng bản đo tải riêng rồi đo · xóa bản đó |
 | `pnpm check` | Typecheck + lint + lint ranh giới kiến trúc + unit test (gồm test quyền sở hữu bảng) + e2e |
 | `pnpm lint:arch` | Chỉ kiểm tra ranh giới import giữa các khu vực và module (ARCH-12, ARCH-20) |
 | `pnpm db:up` · `pnpm db:down` | Bật riêng Postgres (cổng 5432) và Redis (cổng 6381) local · tắt mọi container của dự án (`deploy/compose.yaml`), dữ liệu giữ nguyên |

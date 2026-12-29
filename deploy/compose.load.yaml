@@ -1,0 +1,61 @@
+# A second copy of the stack, only for load tests: `pnpm load` starts it, `pnpm load:down` removes it.
+# Merged over compose.yaml under another project name, so that it has its own database: measurements
+# always start from an empty one and never touch the data of the dev stack.
+
+x-ssrf: &ssrf
+  SSRF_ALLOWLIST: 10.213.78.10/32,10.213.78.11/32,10.213.78.12/32 # the mock receivers only
+
+services:
+  # Nothing is published: the ports belong to the dev stack.
+  postgres: { ports: !reset [] }
+  redis: { ports: !reset [] }
+  api:
+    ports: !reset []
+    environment: *ssrf
+
+  dispatcher: { scale: 2 }
+
+  worker:
+    scale: 8
+    environment:
+      <<: *ssrf
+      # A webhook that times out under load must arrive later, not run out of attempts and look lost.
+      MAX_ATTEMPTS: '8'
+      RETRY_DELAYS: 1s,1s,2s,2s,5s,5s,5s
+
+  # One receiver process handles about 4,500 webhooks per second. With a single one the test would
+  # measure the receiver, and its timeouts would look like failing endpoints.
+  mock-receiver:
+    networks:
+      default: { ipv4_address: 10.213.78.10 }
+  mock-receiver-2:
+    extends: { file: compose.yaml, service: mock-receiver }
+    networks:
+      default: { ipv4_address: 10.213.78.11 }
+  mock-receiver-3:
+    extends: { file: compose.yaml, service: mock-receiver }
+    networks:
+      default: { ipv4_address: 10.213.78.12 }
+
+  # One-shot, started only by `pnpm load`.
+  load:
+    image: webhook-relay-tools
+    build: { context: .., target: build }
+    command: ['node', 'tools/load.ts']
+    profiles: [load]
+    environment:
+      DATABASE_URL: postgres://whr:whr@postgres:5432/whr
+      API_URL: http://api:8080
+      RECEIVER_URLS: http://mock-receiver:8081,http://mock-receiver-2:8081,http://mock-receiver-3:8081
+      RATES: ${RATES:-500,1000,1500,2000,3000,5000}
+      BATCH: ${BATCH:-100}
+      ENDPOINTS: ${ENDPOINTS:-2}
+      SECONDS: ${SECONDS:-20}
+
+networks:
+  default:
+    ipam:
+      # Another range than the dev stack, so that both can exist at the same time.
+      config: !override
+        - subnet: 10.213.78.0/24
+          ip_range: 10.213.78.128/25
