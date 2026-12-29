@@ -79,9 +79,13 @@ function unwrapEmbeddedIpv4(
 /**
  * `host` (dạng `URL.hostname`, IPv6 có ngoặc vuông) có phải IP viết thẳng không.
  * Hostname của `URL` đã chuẩn hóa dạng thập phân/hex/bát phân về dạng chấm nên không cần parse thêm.
+ *
+ * Bước này chạy ở mỗi lần gửi và `host` thường là tên miền, nên không dùng `ipaddr.isValid`: gặp tên miền,
+ * hàm đó tự ném lỗi rồi bắt lại, rất tốn CPU. Với tên miền, hai hàm dưới đây chỉ so mẫu chữ.
  */
 export function isIpLiteral(host: string): boolean {
-  return ipaddr.isValid(stripBrackets(host));
+  const address = stripBrackets(host);
+  return ipaddr.IPv4.isIPv4(address) || ipaddr.IPv6.isValid(address);
 }
 
 /** Bỏ cặp ngoặc vuông quanh IPv6 trong `URL.hostname` (`[::1]` → `::1`). */
