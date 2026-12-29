@@ -221,6 +221,42 @@ describe('batched endpoint health (D-32)', () => {
     }
     expect((await store.findById(appId, ids[0]!))?.firstFailureAt).toEqual(NOW);
   });
+
+  // Endpoint chập chờn thì mốc lỗi của nó đổi liên tục. Đang đổi mà chặn việc tạo delivery thì `dispatcher`
+  // đứng theo, kéo cả sự kiện của khách khác nằm chung transaction (D-36).
+  it('an outcome not committed yet does not hold up new deliveries to the same endpoint', async () => {
+    const endpoint = buildEndpoint(appId);
+    await new PostgresEndpointStore(pool).insertWithinLimit(endpoint, 10);
+    const event = buildEvent(appId);
+    await new PostgresEventStore(pool).ingest({ event, idempotency: null });
+    // `lock_timeout`: phải chờ khóa quá 1 giây thì Postgres báo lỗi, thay vì test treo.
+    const dispatcherPool = new pg.Pool({
+      connectionString: db.url,
+      options: '-c lock_timeout=1000',
+    });
+    try {
+      await withTransaction(pool, async (client) => {
+        await new PostgresEndpointContracts(pool).recordOutcome(
+          endpoint.id,
+          { succeeded: false, at: NOW },
+          toTransaction(client),
+        );
+        await new PostgresPendingDeliveryStore(dispatcherPool).createPending(
+          {
+            eventId: event.id,
+            createdAt: NOW,
+            targets: [
+              { id: newId('delivery', NOW.getTime()), endpointId: endpoint.id },
+            ],
+          },
+          () => Promise.resolve(),
+        );
+      });
+    } finally {
+      await dispatcherPool.end();
+    }
+    expect(await countRows('deliveries')).toBe(1);
+  });
 });
 
 /** Chờ tới khi có một câu lệnh của database test đang kẹt vì khóa (tối đa 5 giây). */

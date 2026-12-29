@@ -174,28 +174,44 @@ function netOutcomes(outcomes: EndpointOutcome[]): Map<string, NetOutcome> {
  * Cập nhật `first_failure_at` (RTY-10): giữ mốc lỗi đầu tiên, thành công thì xóa. Chỉ khóa và ghi dòng mà giá
  * trị thật sự đổi, để hàng trăm delivery cùng endpoint không tranh nhau một dòng. Khóa theo thứ tự ID thì hai
  * `worker` không chờ vòng nhau (deadlock).
+ *
+ * Hai điều dễ làm hỏng khi sửa hàm này (D-36, đều đã đo):
+ * - `FOR NO KEY UPDATE` chứ KHÔNG phải `FOR UPDATE`: cả hai đều ngăn hai `worker` cùng sửa một dòng, nhưng
+ *   `FOR UPDATE` còn chặn bước kiểm khóa ngoại khi `dispatcher` tạo delivery tới endpoint này. Lúc đông mà
+ *   nhiều endpoint cùng chập chờn thì fan-out của mọi khách đứng lại.
+ * - Khóa và ghi là HAI câu. Gộp thành một câu thì các `worker` vẫn chờ vòng nhau khi `dispatcher` đang tạo
+ *   delivery tới cùng endpoint, dù đã khóa đúng thứ tự.
  */
 async function recordOutcomes(
   client: pg.PoolClient,
   outcomes: EndpointOutcome[],
 ): Promise<void> {
   const net = [...netOutcomes(outcomes)];
-  await client.query(
-    `WITH changed AS (
-       SELECT e.id, o.failed_at
-       FROM unnest($1::uuid[], $2::boolean[], $3::timestamptz[]) AS o(id, cleared, failed_at)
-       JOIN endpoints e ON e.id = o.id
-       WHERE CASE WHEN o.cleared THEN e.first_failure_at IS DISTINCT FROM o.failed_at
-         ELSE e.first_failure_at IS NULL END
-       ORDER BY e.id
-       FOR UPDATE OF e
-     )
-     UPDATE endpoints SET first_failure_at = changed.failed_at
-     FROM changed WHERE endpoints.id = changed.id`,
+  // 1. Khóa các dòng phải đổi. Endpoint ổn định thì không có dòng nào, và hàm dừng ở đây.
+  const { rows: changed } = await client.query<{
+    id: string;
+    failed_at: Date | null;
+  }>(
+    `SELECT e.id, o.failed_at
+     FROM unnest($1::uuid[], $2::boolean[], $3::timestamptz[]) AS o(id, cleared, failed_at)
+     JOIN endpoints e ON e.id = o.id
+     WHERE CASE WHEN o.cleared THEN e.first_failure_at IS DISTINCT FROM o.failed_at
+       ELSE e.first_failure_at IS NULL END
+     ORDER BY e.id
+     FOR NO KEY UPDATE OF e`,
     [
       net.map(([id]) => id),
       net.map(([, { cleared }]) => cleared),
       net.map(([, { failedAt }]) => failedAt),
     ],
+  );
+  if (changed.length === 0) return;
+  // 2. Ghi đúng những dòng đã khóa. Không xét lại điều kiện ở đây: dòng khác có thể vừa thành khớp, và sửa nó
+  //    là khóa thêm một dòng ngoài thứ tự.
+  await client.query(
+    `UPDATE endpoints SET first_failure_at = changed.failed_at
+     FROM unnest($1::uuid[], $2::timestamptz[]) AS changed(id, failed_at)
+     WHERE endpoints.id = changed.id`,
+    [changed.map(({ id }) => id), changed.map((row) => row.failed_at)],
   );
 }
