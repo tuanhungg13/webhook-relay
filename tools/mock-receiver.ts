@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { type EventLoopUtilization, performance } from 'node:perf_hooks';
 import { Webhook } from 'standardwebhooks';
 
 /**
@@ -7,12 +8,17 @@ import { Webhook } from 'standardwebhooks';
  * Xác minh chữ ký bằng thư viện chính thức của Standard Webhooks chứ không dùng hàm ký của dự án:
  * nếu dự án hiểu sai chuẩn thì bên kiểm không được sai theo (D-27).
  *
- * Node chạy thẳng file `.ts` này (`node tools/mock-receiver.ts`), nên file không import file `.ts`
- * khác và không dùng cú pháp cần biên dịch như `enum`.
+ * Node chạy thẳng file `.ts` này (`node tools/mock-receiver.ts`), nên file không dùng cú pháp cần biên dịch
+ * như `enum`.
  */
 
 /** Cổng lắng nghe khi chạy như một tiến trình. */
 const PORT = 8081;
+/**
+ * Số kết nối mới mà hệ điều hành giữ hộ khi chưa kịp nhận, giống `api` (D-35). Mặc định của Node là 511: đo tải
+ * thì hàng trăm kết nối tới cùng lúc bị rớt, và `worker` tưởng người nhận chết.
+ */
+const LISTEN_BACKLOG = 4096;
 /** Các đường dẫn điều khiển bắt đầu bằng tiền tố này, để không lẫn với đường dẫn nhận webhook. */
 const CONTROL_PREFIX = '/_control/';
 /** `/status/{mã}`: luôn trả đúng mã đó. Bỏ 1xx vì đó không phải phản hồi cuối của HTTP. */
@@ -40,11 +46,23 @@ export type ReceiverStats = Record<
   }
 >;
 
+/** Tiến độ, đủ nhẹ để hỏi mỗi giây lúc đo tải (`ReceiverStats` trả cả sổ ghi). */
+export interface ReceiverProgress {
+  /** Số webhook khác nhau đã nhận đúng chữ ký, cộng mọi đường dẫn; nhận trùng không tính thêm. */
+  received: number;
+  /** Phần thời gian tiến trình bận, 0 tới 1, tính từ lần hỏi trước. Gần 1 là chính receiver đang nghẽn. */
+  busy: number;
+}
+
 /** Trạng thái của một receiver, chỉ nằm trong bộ nhớ: tắt đi là mất. */
 interface ReceiverState {
   /** Bộ xác minh theo đường dẫn kèm query; mỗi endpoint một secret nên một đường dẫn riêng. */
   verifiers: Map<string, Webhook>;
   logs: Map<string, PathLog>;
+  /** Xem `ReceiverProgress.received`. */
+  received: number;
+  /** Mốc đo độ bận ở lần hỏi tiến độ trước. */
+  utilization: EventLoopUtilization;
 }
 
 /** Đọc hết body thành `Buffer`: chữ ký tính trên byte, đổi sang chuỗi trước là có thể sai. */
@@ -87,11 +105,23 @@ function toStats(logs: ReceiverState['logs']): ReceiverStats {
   );
 }
 
+/** Tiến độ hiện tại, và đặt lại mốc đo độ bận. */
+function takeProgress(state: ReceiverState): ReceiverProgress {
+  const now = performance.eventLoopUtilization();
+  const { utilization } = performance.eventLoopUtilization(
+    now,
+    state.utilization,
+  );
+  state.utilization = now;
+  return { received: state.received, busy: utilization };
+}
+
 /**
  * API điều khiển:
  * - `PUT /_control/secrets` với `{"path", "secret"}`: đăng ký secret của một đường dẫn → `204`.
  *   JSON hỏng hay secret sai dạng thì ném lỗi, bên gọi trả `400`.
  * - `GET /_control/stats`: thống kê, xem `ReceiverStats`.
+ * - `GET /_control/progress`: tiến độ, xem `ReceiverProgress`.
  * - `GET /_control/health`: `200`, cho healthcheck của Docker.
  */
 function control(
@@ -110,6 +140,8 @@ function control(
     }
     case 'GET /_control/stats':
       return { status: 200, text: JSON.stringify(toStats(state.logs)) };
+    case 'GET /_control/progress':
+      return { status: 200, text: JSON.stringify(takeProgress(state)) };
     case 'GET /_control/health':
       return { status: 200, text: 'ok' };
     default:
@@ -139,13 +171,19 @@ function receive(
   // `verify` đã bảo đảm có header `webhook-id`.
   const id = String(request.headers['webhook-id']);
   const times = log.receivedAt.get(id) ?? [];
+  if (times.length === 0) state.received += 1;
   log.receivedAt.set(id, [...times, new Date().toISOString()]);
   return statusFor(url);
 }
 
 /** Tạo server của mock receiver, chưa lắng nghe. Mỗi lần gọi có sổ ghi riêng. */
 export function createMockReceiver(): http.Server {
-  const state: ReceiverState = { verifiers: new Map(), logs: new Map() };
+  const state: ReceiverState = {
+    verifiers: new Map(),
+    logs: new Map(),
+    received: 0,
+    utilization: performance.eventLoopUtilization(),
+  };
 
   /** Xử lý một request; ném lỗi khi lệnh điều khiển sai hoặc bên gửi ngắt giữa chừng. */
   async function handle(
@@ -171,7 +209,9 @@ export function createMockReceiver(): http.Server {
 // Chỉ lắng nghe khi file được chạy trực tiếp, không phải khi test import.
 if (import.meta.main) {
   const server = createMockReceiver();
-  server.listen(PORT, () => console.log(`mock receiver on port ${PORT}`));
+  server.listen({ port: PORT, backlog: LISTEN_BACKLOG }, () =>
+    console.log(`mock receiver on port ${PORT}`),
+  );
   // Node chạy làm tiến trình số 1 trong container thì phải tự xử lý tín hiệu dừng.
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.once(signal, () => {
